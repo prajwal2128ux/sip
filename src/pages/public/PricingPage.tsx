@@ -15,7 +15,7 @@ interface PricingPageProps {
 
 export const PricingPage: React.FC<PricingPageProps> = ({ onNavigate }) => {
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-transparent flex flex-col font-sans">
       <PublicNavbar currentPage="pricing" onNavigate={onNavigate} />
 
       {/* Header */}

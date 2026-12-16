@@ -7,7 +7,7 @@ Strictly enforces ownership checks on all records to prevent IDOR attacks.
 import os
 import uuid
 from flask import Blueprint, current_app, g, jsonify, request
-from backend.models import Analysis, AnalysisSource, PlagiarismReport, db
+from backend.models import Analysis, AnalysisSource, PlagiarismReport, ResearchPaper, db
 from backend.security.file_validator import (
     FileValidationError,
     safe_extract_text,
@@ -15,6 +15,7 @@ from backend.security.file_validator import (
 )
 from backend.security.rbac import enforce_ownership, jwt_required_custom
 from backend.services.nlp_engine import analyze_document_plagiarism
+from backend.services.research_paper_service import detect_research_paper_plagiarism
 from backend.utils.audit_logger import (
     audit_analysis_created,
     audit_file_upload,
@@ -103,8 +104,53 @@ def create_analysis():
     if len(words) > max_words:
         return jsonify({'success': False, 'error': f'Document exceeds {max_words:,} word limit.'}), 400
 
-    # Execute Python NLP Engine
-    nlp_result = analyze_document_plagiarism(submitted_text)
+    include_research = bool(data.get('includeResearchPapers', True))
+    parent_analysis_id = data.get('parentAnalysisId')
+    version_number = 1
+    if parent_analysis_id is not None:
+        parent = db.session.get(Analysis, int(parent_analysis_id))
+        if not parent or parent.user_id != g.current_user.id:
+            return jsonify({'success': False, 'error': 'Parent analysis not found or unauthorized.'}), 404
+        version_number = (parent.version_number or 1) + 1
+
+    # Fetch user's recent analyses for internal database similarity check
+    prior_analyses = (
+        Analysis.query
+        .filter_by(user_id=g.current_user.id)
+        .order_by(Analysis.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    existing_docs = [{'id': a.id, 'title': a.title, 'text': a.submitted_text} for a in prior_analyses]
+
+    # Fetch indexed research papers from the Research Paper Database (Feature 2)
+    library_papers = ResearchPaper.query.order_by(ResearchPaper.created_at.desc()).limit(100).all()
+    indexed_papers = [p.to_dict(include_text=True) for p in library_papers]
+
+    # Execute Python NLP Engine (Web + Research Papers + Library + Existing DB + AI + Citations + Heatmap)
+    nlp_result = analyze_document_plagiarism(
+        submitted_text,
+        existing_docs=existing_docs,
+        include_research_papers=include_research,
+        indexed_papers=indexed_papers
+    )
+
+    extra_payload = {
+        'matches': nlp_result.get('matches', []),
+        'researchPaperMatches': nlp_result.get('researchPaperMatches', []),
+        'researchSourceStatuses': nlp_result.get('researchSourceStatuses', []),
+        'papersCheckedCount': nlp_result.get('papersCheckedCount', 0),
+        'exactMatchPercentage': nlp_result.get('exactMatchPercentage', 0.0),
+        'paraphrasedMatchPercentage': nlp_result.get('paraphrasedMatchPercentage', 0.0),
+        'matchingSourcesCount': nlp_result.get('matchingSourcesCount', 0),
+        'sourcesCheckedCount': nlp_result.get('sourcesCheckedCount', 0),
+        'fullTextPapersCount': nlp_result.get('fullTextPapersCount', 0),
+        'verificationStatus': nlp_result.get('verificationStatus', 'NO_MATCH_IN_CHECKED_SOURCES'),
+        'aiAnalysis': nlp_result.get('aiAnalysis'),
+        'citationAnalysis': nlp_result.get('citationAnalysis'),
+        'heatmapData': nlp_result.get('heatmapData'),
+        'sourceComparisons': nlp_result.get('sourceComparisons', [])
+    }
 
     # Persist Analysis Record
     analysis = Analysis(
@@ -115,12 +161,18 @@ def create_analysis():
         character_count=nlp_result['characterCount'],
         sentence_count=nlp_result['sentenceCount'],
         similarity_percentage=nlp_result['similarityPercentage'],
+        research_similarity=nlp_result.get('researchPaperSimilarity', 0.0),
+        web_similarity=nlp_result.get('webSimilarity', 0.0),
+        database_similarity=nlp_result.get('databaseSimilarity', 0.0),
         originality_percentage=nlp_result['originalityPercentage'],
         ai_probability_percentage=nlp_result['aiProbabilityPercentage'],
         human_percentage=nlp_result['humanPercentage'],
         ai_verdict=nlp_result['aiVerdict'],
         risk_level=nlp_result['riskLevel'],
-        processing_time_ms=nlp_result['processingTimeMs']
+        processing_time_ms=nlp_result['processingTimeMs'],
+        parent_analysis_id=int(parent_analysis_id) if parent_analysis_id is not None else None,
+        version_number=version_number,
+        extra_data=extra_payload
     )
     db.session.add(analysis)
     db.session.flush()
@@ -146,11 +198,27 @@ def create_analysis():
             'title': analysis.title,
             'wordCount': analysis.word_count,
             'similarityPercentage': analysis.similarity_percentage,
+            'exactMatchPercentage': nlp_result.get('exactMatchPercentage', 0.0),
+            'paraphrasedMatchPercentage': nlp_result.get('paraphrasedMatchPercentage', 0.0),
+            'researchPaperSimilarity': analysis.research_similarity,
+            'webSimilarity': analysis.web_similarity,
+            'databaseSimilarity': analysis.database_similarity,
+            'matchingSourcesCount': nlp_result.get('matchingSourcesCount', 0),
+            'sourcesCheckedCount': nlp_result.get('sourcesCheckedCount', 0),
+            'fullTextPapersCount': nlp_result.get('fullTextPapersCount', 0),
+            'verificationStatus': nlp_result.get('verificationStatus', 'NO_MATCH_IN_CHECKED_SOURCES'),
             'originalityPercentage': analysis.originality_percentage,
             'aiProbabilityPercentage': analysis.ai_probability_percentage,
             'riskLevel': analysis.risk_level,
             'sources': nlp_result.get('sources', []),
-            'matches': nlp_result.get('matches', [])
+            'matches': nlp_result.get('matches', []),
+            'researchPaperMatches': nlp_result.get('researchPaperMatches', []),
+            'researchSourceStatuses': nlp_result.get('researchSourceStatuses', []),
+            'papersCheckedCount': nlp_result.get('papersCheckedCount', 0),
+            'aiAnalysis': nlp_result.get('aiAnalysis'),
+            'citationAnalysis': nlp_result.get('citationAnalysis'),
+            'heatmapData': nlp_result.get('heatmapData'),
+            'sourceComparisons': nlp_result.get('sourceComparisons', [])
         },
         summary_text=f"Analysis of '{analysis.title}' revealed {analysis.similarity_percentage}% similarity with {analysis.risk_level} risk level."
     )
@@ -161,7 +229,13 @@ def create_analysis():
     audit_analysis_created(g.current_user.id, analysis.id, analysis.title, analysis.word_count)
 
     result_payload = analysis.to_dict()
-    result_payload['matches'] = nlp_result.get('matches', [])
+    for extra_key in (
+        'matches', 'researchPaperMatches', 'researchSourceStatuses', 'papersCheckedCount',
+        'exactMatchPercentage', 'paraphrasedMatchPercentage', 'matchingSourcesCount',
+        'sourcesCheckedCount', 'fullTextPapersCount', 'verificationStatus',
+        'aiAnalysis', 'citationAnalysis', 'heatmapData', 'sourceComparisons'
+    ):
+        result_payload[extra_key] = nlp_result.get(extra_key)
     result_payload['reportCode'] = report_code
 
     return jsonify({
@@ -169,6 +243,18 @@ def create_analysis():
         'message': 'Analysis completed and saved successfully.',
         'analysis': result_payload
     }), 201
+
+
+@analysis_bp.route('/research-papers/check', methods=['POST'])
+@jwt_required_custom
+def check_research_papers():
+    """Reusable endpoint to check text specifically against academic research paper APIs."""
+    data = request.get_json(silent=True) or {}
+    text = str(data.get('submittedText', '')).strip()
+    if len(text.split()) < 10:
+        return jsonify({'success': False, 'error': 'Text must contain at least 10 words for research paper checking.'}), 400
+    result = detect_research_paper_plagiarism(text)
+    return jsonify({'success': True, 'researchResult': result}), 200
 
 
 @analysis_bp.route('/analyses', methods=['GET'])
@@ -200,8 +286,14 @@ def get_analysis(analysis_id: int):
     report = PlagiarismReport.query.filter_by(analysis_id=analysis.id).first()
     if report:
         data['reportCode'] = report.report_code
-        if isinstance(report.report_data, dict) and 'matches' in report.report_data:
-            data['matches'] = report.report_data['matches']
+        if isinstance(report.report_data, dict):
+            for key in (
+                'matches', 'researchPaperMatches', 'researchSourceStatuses', 'papersCheckedCount',
+                'exactMatchPercentage', 'paraphrasedMatchPercentage', 'matchingSourcesCount',
+                'sourcesCheckedCount', 'fullTextPapersCount', 'verificationStatus'
+            ):
+                if key in report.report_data:
+                    data[key] = report.report_data[key]
 
     return jsonify({
         'success': True,

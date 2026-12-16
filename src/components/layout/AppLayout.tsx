@@ -21,7 +21,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-transparent flex">
       {/* Left Application Sidebar */}
       <Sidebar
         currentPage={currentPage}

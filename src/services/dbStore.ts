@@ -1137,6 +1137,168 @@ class DatabaseService {
       recentChecks: analyses.slice(0, 5)
     };
   }
+
+  /**
+   * Upload PDF/DOCX/TXT securely to Flask backend for extraction.
+   * Returns null if unauthenticated or offline so caller can fall back to client-side parsing.
+   */
+  public async uploadDocumentToBackend(file: File): Promise<{
+    text: string;
+    fileName: string;
+    fileType: string;
+    wordCount: number;
+  } | null> {
+    const token = getStoredAuthToken();
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch('/api/v1/analyses/upload', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: formData
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.text) {
+        return {
+          text: data.text,
+          fileName: data.fileName || file.name,
+          fileType: data.fileType || 'txt',
+          wordCount: data.wordCount || 0
+        };
+      }
+    } catch {
+      // Backend offline or unavailable - caller handles client-side fallback
+    }
+    return null;
+  }
+
+  private async tryRefreshToken(): Promise<string | null> {
+    try {
+      const res = await fetch('/api/v1/auth/refresh', {
+        method: 'POST',
+        credentials: 'include'
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const newToken = data?.tokens?.accessToken;
+      if (newToken) {
+        setStoredAuthToken(newToken);
+        return newToken;
+      }
+    } catch {
+      // Ignore network error
+    }
+    return null;
+  }
+
+  /**
+   * Execute unified 4-channel plagiarism analysis (Web + Research Papers + Database + AI)
+   * on the Flask backend and cache the resulting Analysis & PlagiarismReport locally.
+   */
+  public async runBackendAnalysis(
+    title: string,
+    submittedText: string,
+    includeResearchPapers = true
+  ): Promise<Analysis | null> {
+    const doPost = async (tok: string | null) => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      return fetch('/api/v1/analyses', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({ title, submittedText, includeResearchPapers })
+      });
+    };
+
+    try {
+      let res = await doPost(getStoredAuthToken());
+
+      if (res.status === 401) {
+        const refreshed = await this.tryRefreshToken();
+        if (refreshed) {
+          res = await doPost(refreshed);
+        }
+      }
+
+      if (res.status === 401) {
+        throw new Error('Your session has expired. Please sign out and sign in again to run plagiarism detection.');
+      }
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Backend analysis failed.');
+      }
+
+      const backendAnalysis: Analysis = {
+        ...data.analysis,
+        sources: data.analysis.sources || [],
+        matches: data.analysis.matches || [],
+        researchPaperMatches: data.analysis.researchPaperMatches || [],
+        researchSourceStatuses: data.analysis.researchSourceStatuses || [],
+        papersCheckedCount: data.analysis.papersCheckedCount ?? 0,
+        researchPaperSimilarity: data.analysis.researchPaperSimilarity ?? 0,
+        webSimilarity: data.analysis.webSimilarity ?? 0,
+        databaseSimilarity: data.analysis.databaseSimilarity ?? 0,
+        exactMatchPercentage: data.analysis.exactMatchPercentage ?? 0,
+        paraphrasedMatchPercentage: data.analysis.paraphrasedMatchPercentage ?? 0,
+        matchingSourcesCount: data.analysis.matchingSourcesCount ?? 0,
+        sourcesCheckedCount: data.analysis.sourcesCheckedCount ?? 0,
+        fullTextPapersCount: data.analysis.fullTextPapersCount ?? 0,
+        verificationStatus: data.analysis.verificationStatus || 'NO_MATCH_IN_CHECKED_SOURCES'
+      };
+
+      // Cache analysis & build linked report in local store so all pages render consistently
+      memoryAnalyses.set(backendAnalysis.id, backendAnalysis);
+
+      const verbatimCount = backendAnalysis.matches.filter((m) => m.matchType === 'VERBATIM').length;
+      const paraphraseCount = backendAnalysis.matches.filter((m) => m.matchType === 'PARAPHRASE').length;
+      const originalCount = backendAnalysis.matches.filter((m) => m.matchType === 'ORIGINAL').length;
+      const reportCode = data.analysis.reportCode || `PC-${new Date().getFullYear()}-${backendAnalysis.id}`;
+      const summary = `Analysis of '${backendAnalysis.title}' revealed ${backendAnalysis.similarityPercentage}% overall similarity (Research Papers: ${backendAnalysis.researchPaperSimilarity}%, Web: ${backendAnalysis.webSimilarity}%, Database: ${backendAnalysis.databaseSimilarity}%) and ${backendAnalysis.aiProbabilityPercentage}% AI probability.`;
+
+      const report: PlagiarismReport = {
+        id: backendAnalysis.id + 1,
+        analysisId: backendAnalysis.id,
+        reportCode,
+        summaryText: summary,
+        reportData: {
+          analysis: backendAnalysis,
+          sources: backendAnalysis.sources,
+          matches: backendAnalysis.matches,
+          findingsSummary: summary,
+          methodology: '4-Channel Academic Engine (OpenAlex, Crossref, Semantic Scholar, Europe PMC + Web + Internal DB + AI)',
+          verbatimCount,
+          paraphraseCount,
+          originalCount
+        },
+        createdAt: backendAnalysis.createdAt
+      };
+      memoryReports.set(report.id, report);
+      this.saveToIndexedDb(backendAnalysis, report);
+
+      try {
+        const allAnalyses = this.getAnalyses();
+        this.safePersistAnalyses([backendAnalysis, ...allAnalyses.filter((a) => a.id !== backendAnalysis.id)]);
+        const allReports = this.getReports();
+        this.safePersistReports([report, ...allReports.filter((r) => r.analysisId !== backendAnalysis.id)]);
+      } catch {
+        // Ignore localStorage quota warnings
+      }
+
+      return backendAnalysis;
+    } catch (err) {
+      if (err instanceof Error && !err.message.includes('fetch') && !err.message.includes('Failed to fetch')) {
+        throw err;
+      }
+      return null;
+    }
+  }
 }
 
 export const dbService = new DatabaseService();

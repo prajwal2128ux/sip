@@ -8,7 +8,7 @@
  */
 
 import { jsPDF } from 'jspdf';
-import { Analysis, PlagiarismReport, TextMatchSpan, User } from '../types';
+import { Analysis, IntegrityCertificate, PlagiarismReport, TextMatchSpan, User } from '../types';
 
 /**
  * Draws a pie slice using polygonal line vectors
@@ -717,6 +717,71 @@ export function generateAndDownloadPdf(report: PlagiarismReport, user?: User | n
     });
   }
 
+  // Research Paper Matches Section in PDF
+  const researchMatches = analysis.researchPaperMatches || [];
+  if (researchMatches.length > 0 || (analysis.researchPaperSimilarity ?? 0) > 0) {
+    if (y > pageHeight - pageMargin - 55) {
+      doc.addPage();
+      drawPageBorder();
+      pageNum++;
+      y = pageMargin + 14;
+    }
+
+    y += 4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(...cDeepBlue);
+    doc.text('RESEARCH PAPER PLAGIARISM DETECTION', pageMargin + 10, y);
+    y += 5.5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(...cTextDark);
+    doc.text(
+      `Channel Breakdown — Research Papers: ${analysis.researchPaperSimilarity ?? 0}%  |  Web Content: ${analysis.webSimilarity ?? 0}%  |  Existing Database: ${analysis.databaseSimilarity ?? 0}%  |  AI Content: ${analysis.aiProbabilityPercentage ?? 0}%`,
+      pageMargin + 10,
+      y
+    );
+    y += 6;
+
+    researchMatches.slice(0, 8).forEach((paper, idx) => {
+      if (y > pageHeight - pageMargin - 45) {
+        doc.addPage();
+        drawPageBorder();
+        pageNum++;
+        y = pageMargin + 14;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...cDarkBlue);
+      const titleLines = doc.splitTextToSize(`${idx + 1}. ${paper.title} (${paper.similarityPercentage}% Match)`, contentWidth - 24);
+      doc.text(titleLines, pageMargin + 10, y);
+      y += titleLines.length * 4;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...cTextMuted);
+      const metaLine = `Authors: ${(paper.authors || []).slice(0, 4).join(', ')}  |  Year: ${paper.publicationYear || 'N/A'}  |  Source: ${paper.provider}`;
+      doc.text(metaLine.slice(0, 105), pageMargin + 12, y);
+      y += 3.8;
+
+      if (paper.doi || paper.sourceUrl) {
+        doc.text(`DOI: ${paper.doi || 'N/A'}  |  URL: ${(paper.sourceUrl || '').slice(0, 75)}`, pageMargin + 12, y);
+        y += 3.8;
+      }
+
+      doc.setTextColor(...cTextDark);
+      const matchedLines = doc.splitTextToSize(`Matched: "${(paper.matchedText || '').slice(0, 180)}"`, contentWidth - 26);
+      doc.text(matchedLines, pageMargin + 12, y);
+      y += matchedLines.length * 3.6;
+
+      const origLines = doc.splitTextToSize(`Original: "${(paper.originalText || '').slice(0, 180)}"`, contentWidth - 26);
+      doc.text(origLines, pageMargin + 12, y);
+      y += origLines.length * 3.6 + 3;
+    });
+  }
+
   // Institutional Verification Seal & Certificate
   y = Math.max(y + 8, pageHeight - pageMargin - 42);
 
@@ -748,9 +813,201 @@ export function generateAndDownloadPdf(report: PlagiarismReport, user?: User | n
   doc.text('PlagiCheck Software Standard', pageMargin + contentWidth - 45, y + 18);
   doc.text('Cryptographically Verified', pageMargin + contentWidth - 45, y + 23);
 
+  // Feature 7: AI Writing Analysis, Citation Verification & Page-Wise Breakdown
+  if (analysis.aiAnalysis || analysis.citationAnalysis || (analysis.heatmapData?.pages?.length || 0) > 0) {
+    doc.addPage();
+    y = pageMargin + 12;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(...cDeepBlue);
+    doc.text('AI Writing, Citation Verification & Page Breakdown', pageMargin + 10, y);
+    y += 8;
+
+    if (analysis.aiAnalysis) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...cTextDark);
+      doc.text(`AI Writing Likelihood: ${analysis.aiAnalysis.aiProbabilityPercentage}% (${analysis.aiAnalysis.verdict})`, pageMargin + 10, y);
+      y += 5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(...cTextMuted);
+      const noticeLines = doc.splitTextToSize(analysis.aiAnalysis.uncertaintyNotice, contentWidth - 22);
+      doc.text(noticeLines, pageMargin + 10, y);
+      y += noticeLines.length * 4 + 4;
+    }
+
+    if (analysis.citationAnalysis) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...cTextDark);
+      doc.text(
+        `Citation Format: ${analysis.citationAnalysis.formatDetected} | In-Text: ${analysis.citationAnalysis.inTextCitationsCount} | References: ${analysis.citationAnalysis.referencesCount} | Consistency: ${analysis.citationAnalysis.consistencyScore}%`,
+        pageMargin + 10,
+        y
+      );
+      y += 5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      for (const sug of analysis.citationAnalysis.suggestions.slice(0, 4)) {
+        const sLines = doc.splitTextToSize(`• ${sug}`, contentWidth - 24);
+        doc.text(sLines, pageMargin + 12, y);
+        y += sLines.length * 4;
+      }
+      y += 4;
+    }
+
+    if (analysis.heatmapData?.pages?.length) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...cTextDark);
+      doc.text('Page-Wise Similarity Breakdown', pageMargin + 10, y);
+      y += 5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      for (const pg of analysis.heatmapData.pages.slice(0, 12)) {
+        doc.text(
+          `Page ${pg.pageNumber}: ${pg.similarityPercentage}% similarity (${pg.matchedWords}/${pg.totalWords} words · Verbatim: ${pg.verbatimWords}, Paraphrase: ${pg.paraphraseWords})`,
+          pageMargin + 12,
+          y
+        );
+        y += 4.5;
+      }
+      y += 4;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(...cTextDark);
+    doc.text('Recommendations', pageMargin + 10, y);
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const rec = analysis.similarityPercentage >= 20
+      ? 'Review highlighted verbatim and paraphrased passages, verify direct quotes have quotation marks, and add complete bibliography entries.'
+      : 'Verify all cited sources remain accessible and review any flagged citation formatting suggestions before final submission.';
+    const recLines = doc.splitTextToSize(rec, contentWidth - 22);
+    doc.text(recLines, pageMargin + 10, y);
+  }
+
+  // Page numbers & Report Identification footer on every page
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...cTextMuted);
+    doc.text(
+      `PlagiCheck Report ID: ${report.reportCode}   |   Page ${p} of ${totalPages}`,
+      pageWidth / 2,
+      pageHeight - 6,
+      { align: 'center' }
+    );
+  }
+
   // Trigger browser download
   const cleanFileName = (analysis.title || 'Plagiarism_Report')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 40);
   doc.save(`${cleanFileName}_PlagiCheck_Report.pdf`);
+}
+
+export function exportAnalysisPdfDirect(analysis: Analysis, user?: User | null): void {
+  const report: PlagiarismReport = {
+    id: analysis.id,
+    analysisId: analysis.id,
+    reportCode: analysis.reportCode || `PC-2026-${analysis.id}`,
+    summaryText: `PlagiCheck analysis of ${analysis.title}`,
+    createdAt: analysis.createdAt,
+    reportData: {
+      analysis,
+      sources: analysis.sources || [],
+      matches: analysis.matches || [],
+      findingsSummary: `Overall similarity: ${analysis.similarityPercentage}%`,
+      methodology: 'Multi-channel n-gram, TF-IDF, research library, citation, and AI linguistic analysis.',
+      verbatimCount: (analysis.matches || []).filter((m) => m.matchType === 'VERBATIM').length,
+      paraphraseCount: (analysis.matches || []).filter((m) => m.matchType === 'PARAPHRASE').length,
+      originalCount: (analysis.matches || []).filter((m) => m.matchType === 'ORIGINAL').length
+    }
+  };
+  generateAndDownloadPdf(report, user);
+}
+
+export function exportIntegrityCertificatePdf(cert: IntegrityCertificate): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const w = doc.internal.pageSize.getWidth();
+  const h = doc.internal.pageSize.getHeight();
+
+  // Outer sage-green editorial frame
+  doc.setFillColor(247, 248, 245);
+  doc.rect(0, 0, w, h, 'F');
+  doc.setDrawColor(74, 107, 87);
+  doc.setLineWidth(1.5);
+  doc.rect(12, 12, w - 24, h - 24, 'S');
+  doc.setDrawColor(207, 224, 210);
+  doc.setLineWidth(0.5);
+  doc.rect(16, 16, w - 32, h - 32, 'S');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(74, 107, 87);
+  doc.text('PLAGICHECK ACADEMIC INTEGRITY PLATFORM', w / 2, 34, { align: 'center' });
+
+  doc.setFontSize(24);
+  doc.setTextColor(24, 32, 27);
+  doc.text('Certificate of Document Verification', w / 2, 48, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  doc.setTextColor(75, 88, 80);
+  doc.text('This record certifies that the manuscript below completed PlagiCheck similarity & linguistic inspection:', w / 2, 62, { align: 'center' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(24, 32, 27);
+  doc.text(cert.documentTitle.slice(0, 80), w / 2, 78, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  doc.setTextColor(56, 83, 67);
+  doc.text(`Submitted by: ${cert.ownerName} (${cert.ownerEmail})`, w / 2, 88, { align: 'center' });
+
+  // Score summary boxes
+  const boxY = 102;
+  const boxes = [
+    { label: 'Observed Similarity', val: `${cert.similarityPercentage}%` },
+    { label: 'Unmatched Text', val: `${cert.originalityPercentage}%` },
+    { label: 'AI Signal Estimate', val: `${cert.aiProbabilityPercentage}%` }
+  ];
+  boxes.forEach((b, i) => {
+    const bx = 42 + i * 74;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(207, 224, 210);
+    doc.roundedRect(bx, boxY, 64, 26, 3, 3, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(91, 104, 96);
+    doc.text(b.label, bx + 32, boxY + 9, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    doc.setTextColor(46, 68, 55);
+    doc.text(b.val, bx + 32, boxY + 20, { align: 'center' });
+  });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(24, 32, 27);
+  doc.text(`Certificate Code: ${cert.certificateCode}   |   Issued: ${new Date(cert.issuedAt).toUTCString()}`, w / 2, 144, { align: 'center' });
+
+  // Explicit Scope & Limitations Disclaimer
+  doc.setFillColor(235, 241, 236);
+  doc.roundedRect(26, 154, w - 52, 28, 2, 2, 'F');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(56, 83, 67);
+  const discLines = doc.splitTextToSize(cert.scopeDisclaimer, w - 64);
+  doc.text(discLines, w / 2, 162, { align: 'center' });
+
+  doc.save(`${cert.certificateCode}_Integrity_Certificate.pdf`);
 }

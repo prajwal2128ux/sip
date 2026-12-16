@@ -2,7 +2,7 @@
  * Sidebar Component - Application Left Navigation
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   LayoutDashboard,
   SearchCheck,
@@ -13,8 +13,15 @@ import {
   PlusCircle,
   LogOut,
   ShieldCheck,
+  Shield,
   Globe,
-  X
+  X,
+  PanelLeftClose,
+  PanelLeftOpen,
+  BookOpen,
+  Layers,
+  BadgeCheck,
+  ClipboardCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { PageRoute } from '../../types';
@@ -33,13 +40,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile
 }) => {
   const { user, logout } = useAuth();
+  const [collapsed, setCollapsed] = useState(false);
+
+  const isTeacher = Boolean(
+    user?.role && /(faculty|teacher|instructor|admin)/i.test(user.role)
+  );
 
   const navItems: { label: string; route: PageRoute; icon: React.ComponentType<{ className?: string }> }[] = [
     { label: 'Dashboard', route: 'dashboard', icon: LayoutDashboard },
     { label: 'Plagiarism Checker', route: 'checker', icon: SearchCheck },
+    { label: 'Batch Check', route: 'batch-check', icon: Layers },
+    { label: 'Research Library', route: 'research-library', icon: BookOpen },
     { label: 'Reports', route: 'reports', icon: FileText },
-    { label: 'History', route: 'history', icon: History },
+    { label: 'History & Versions', route: 'history', icon: History },
+    { label: 'Verify Certificate', route: 'verify-certificate', icon: BadgeCheck },
+    ...(isTeacher ? [{ label: 'Teacher Review', route: 'teacher-review' as PageRoute, icon: ClipboardCheck }] : []),
     { label: 'Academic Profile', route: 'profile', icon: UserIcon },
+    { label: 'Account Security', route: 'account-security', icon: Shield },
     { label: 'Subscription / Plan', route: 'subscription', icon: Award }
   ];
 
@@ -58,47 +75,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <div className="h-full flex flex-col justify-between bg-white border-r border-slate-200">
       {/* Top Header & Brand */}
       <div>
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-200">
+        <div className={`flex items-center justify-between ${collapsed ? 'px-3 justify-center' : 'px-5'} py-4 border-b border-slate-200`}>
           <div
             onClick={() => handleNav('dashboard')}
             className="flex items-center gap-2.5 cursor-pointer"
           >
-            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shadow-xs">
-              <ShieldCheck className="w-5 h-5" />
+            <div className="w-8 h-8 rounded-lg bg-[#4A6B57] text-white flex items-center justify-center shadow-xs shrink-0">
+              <ShieldCheck className="w-4 h-4" />
             </div>
-            <div>
-              <span className="text-base font-bold tracking-tight text-slate-900 block leading-tight font-sans">
-                PLAGICHECK
-              </span>
-              <span className="text-[10px] text-slate-700 font-semibold tracking-wide uppercase">
-                Academic Edition
-              </span>
-            </div>
+            {!collapsed && (
+              <div>
+                <span className="text-sm font-bold tracking-tight text-slate-900 block leading-tight">
+                  PlagiCheck
+                </span>
+                <span className="text-[10px] text-slate-600 font-semibold tracking-wide uppercase">
+                  Academic Integrity
+                </span>
+              </div>
+            )}
           </div>
-          {/* Mobile close button */}
+          <button
+            type="button"
+            onClick={() => setCollapsed(!collapsed)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="hidden md:inline-flex p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
+          >
+            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
           <button
             type="button"
             onClick={onCloseMobile}
+            aria-label="Close sidebar"
             className="md:hidden p-1 text-slate-400 hover:text-slate-700"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Primary Action Button */}
-        <div className="p-4">
+        <div className={collapsed ? 'p-2.5' : 'p-4'}>
           <button
             type="button"
             onClick={() => handleNav('checker')}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm rounded-lg shadow-xs transition-colors"
+            title="New Plagiarism Check"
+            className={`w-full flex items-center justify-center gap-2 ${collapsed ? 'px-2 py-2.5' : 'px-4 py-2.5'} bg-[#4A6B57] hover:bg-[#385343] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors cursor-pointer`}
           >
-            <PlusCircle className="w-4 h-4" />
-            <span>New Plagiarism Check</span>
+            <PlusCircle className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>New Check</span>}
           </button>
         </div>
 
-        {/* Navigation Items */}
-        <nav className="px-3 space-y-1">
+        <nav className="px-2.5 space-y-1" aria-label="Workspace navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentPage === item.route;
@@ -107,18 +134,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={item.route}
                 type="button"
                 onClick={() => handleNav(item.route)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors text-left ${
+                title={item.label}
+                className={`w-full flex items-center ${collapsed ? 'justify-center px-2' : 'gap-3 px-3'} py-2 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
                   isActive
-                    ? 'bg-blue-50 text-blue-700 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    ? 'bg-[#EBF1EC] text-[#385343] font-semibold'
+                    : 'text-slate-600 hover:bg-[#F7F8F5] hover:text-slate-900'
                 }`}
               >
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-blue-600' : 'text-slate-700'
+                    isActive ? 'text-[#4A6B57]' : 'text-slate-500'
                   }`}
                 />
-                <span>{item.label}</span>
+                {!collapsed && <span>{item.label}</span>}
               </button>
             );
           })}
@@ -144,7 +172,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => handleNav('profile')}
               className="flex items-center gap-2.5 min-w-0 cursor-pointer"
             >
-              <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-xs shrink-0">
+              <div className="w-8 h-8 rounded-full bg-[#EBF1EC] text-[#385343] flex items-center justify-center font-bold text-xs shrink-0">
                 {(user.name && user.name !== 'Dr. Alex Morgan' && user.name !== 'Elena Rostova'
                   ? user.name
                   : 'User').charAt(0)}
@@ -187,8 +215,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Persistent Sidebar */}
-      <aside className="hidden md:block w-64 shrink-0 h-screen sticky top-0 z-30">
+      {/* Desktop Persistent Collapsible Sidebar */}
+      <aside className={`hidden md:block shrink-0 h-screen sticky top-0 z-30 transition-[width] duration-200 ${collapsed ? 'w-16' : 'w-64'}`}>
         {sidebarContent}
       </aside>
 

@@ -28,6 +28,7 @@ export const HighlightedText: React.FC<HighlightedTextProps> = ({
   // Statistics
   const verbatimCount = matches.filter((m) => m.matchType === 'VERBATIM').length;
   const paraphraseCount = matches.filter((m) => m.matchType === 'PARAPHRASE').length;
+  const researchCount = matches.filter((m) => m.isResearchPaper || m.sourceCategory === 'research_paper').length;
   const originalCount = matches.filter((m) => m.matchType === 'ORIGINAL').length;
   const aiCount = matches.filter((m) => m.isAiPattern).length;
 
@@ -87,9 +88,15 @@ export const HighlightedText: React.FC<HighlightedTextProps> = ({
 
         {/* Clean Semantic Legend */}
         <div className="flex items-center gap-4 text-xs">
+          {researchCount > 0 && (
+            <div className="flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded-xs bg-blue-100 border border-[#1E3A5F] inline-block" />
+              <span className="text-[#1E3A5F] font-semibold">Research Paper ({researchCount})</span>
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-xs bg-rose-200 border border-rose-400 inline-block" />
-            <span className="text-slate-700 font-medium">Verbatim ({verbatimCount})</span>
+            <span className="text-slate-700 font-medium">Exact ({verbatimCount})</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-xs bg-amber-200 border border-amber-400 inline-block" />
@@ -119,16 +126,21 @@ export const HighlightedText: React.FC<HighlightedTextProps> = ({
           const isSelected = activeSpanId === span.id;
 
           if (span.matchType === 'VERBATIM') {
+            const isRes = span.isResearchPaper || span.sourceCategory === 'research_paper';
             return (
               <mark
                 key={span.id}
                 onClick={() => setActiveSpanId(isSelected ? null : span.id)}
                 className={`cursor-pointer rounded-xs px-1 py-0.5 transition-all inline ${
                   isSelected
-                    ? 'bg-rose-300 text-rose-950 font-medium ring-2 ring-rose-500'
+                    ? isRes
+                      ? 'bg-blue-200 text-slate-950 font-medium ring-2 ring-[#1E3A5F]'
+                      : 'bg-rose-300 text-rose-950 font-medium ring-2 ring-rose-500'
+                    : isRes
+                    ? 'bg-rose-100/90 hover:bg-rose-200 text-slate-900 border-b-2 border-[#1E3A5F]'
                     : 'bg-rose-100 hover:bg-rose-200 text-slate-900 border-b-2 border-rose-400'
                 }`}
-                title={`Verbatim match (${span.similarityScore}%). Click to inspect.`}
+                title={`${isRes ? 'Research Paper Exact Match' : 'Verbatim match'} (${span.similarityScore}%). Click to inspect.`}
               >
                 {span.text}{' '}
               </mark>

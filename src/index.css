@@ -1,7 +1,48 @@
 @import "tailwindcss";
 
+:root {
+  --pc-navy: #1E3A5F;
+  --pc-navy-hover: #162C49;
+  --pc-blue: #2563EB;
+  --pc-bg: #F8FAFC;
+  --pc-surface: #FFFFFF;
+  --pc-border: #E2E8F0;
+  --pc-text: #0F172A;
+  --pc-muted: #475569;
+}
+
 @layer base {
+  html,
   body {
-    @apply antialiased text-slate-900 bg-slate-50 font-sans;
+    overflow-x: clip;
+  }
+
+  body {
+    @apply antialiased text-slate-900 bg-[#F8FAFC] font-sans;
+  }
+
+  button,
+  [role="button"],
+  a[href],
+  select,
+  input[type="checkbox"],
+  input[type="radio"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #1E3A5F;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

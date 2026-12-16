@@ -8,15 +8,16 @@ import {
   Search,
   Eye,
   FileText,
+  Download,
   Trash2,
-  Calendar,
-  AlertTriangle,
-  CheckCircle,
-  Plus
+  Plus,
+  GitCompare
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { compareAnalysisVersions, fetchAnalysisVersions } from '../../services/advancedApi';
 import { dbService } from '../../services/dbStore';
-import { Analysis, PageRoute } from '../../types';
+import { generateAndDownloadPdf } from '../../services/pdfExport';
+import { Analysis, AnalysisVersion, PageRoute } from '../../types';
 
 interface HistoryPageProps {
   onNavigate: (page: PageRoute, analysisId?: number) => void;
@@ -26,6 +27,16 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigate }) => {
   const { user } = useAuth();
   const [analyses, setAnalyses] = useState<Analysis[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [v1Id, setV1Id] = useState<string>('');
+  const [v2Id, setV2Id] = useState<string>('');
+  const [comparison, setComparison] = useState<{
+    v1: { id: number; title: string; versionNumber: number; similarityPercentage: number; wordCount: number };
+    v2: { id: number; title: string; versionNumber: number; similarityPercentage: number; wordCount: number };
+    similarityDelta: number;
+    diffLines: string[];
+  } | null>(null);
+  const [versionChain, setVersionChain] = useState<AnalysisVersion[] | null>(null);
+  const [compareError, setCompareError] = useState('');
 
   const loadHistory = () => {
     if (!user) return;
@@ -41,6 +52,27 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigate }) => {
     if (window.confirm('Delete this analysis from your history? Associated reports will also be removed.')) {
       dbService.deleteAnalysis(id);
       loadHistory();
+    }
+  };
+
+  const handleCompare = async () => {
+    if (!v1Id || !v2Id) return;
+    setCompareError('');
+    try {
+      const res = await compareAnalysisVersions(Number(v1Id), Number(v2Id));
+      setComparison(res.comparison);
+    } catch (err: any) {
+      setCompareError(err.message || 'Could not compare selected versions.');
+    }
+  };
+
+  const handleViewVersions = async (id: number) => {
+    setCompareError('');
+    try {
+      const res = await fetchAnalysisVersions(id);
+      setVersionChain(res.versions || []);
+    } catch (err: any) {
+      setCompareError(err.message || 'Version chain unavailable for this local item.');
     }
   };
 
@@ -194,10 +226,32 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigate }) => {
                           type="button"
                           onClick={() => onNavigate('detailed-report', item.id)}
                           title="Open Detailed Report"
-                          className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors inline-flex items-center gap-1"
+                          className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5" />
                           <span className="hidden lg:inline text-[11px] font-medium">Report</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rep = dbService.getReportByAnalysisId(item.id);
+                            if (rep) generateAndDownloadPdf(rep, user);
+                          }}
+                          title="Download PDF Report"
+                          aria-label="Download PDF Report"
+                          className="p-1.5 text-[#1E3A5F] hover:bg-slate-100 rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span className="hidden lg:inline text-[11px] font-medium">PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleViewVersions(item.id)}
+                          title="View Versions"
+                          className="p-1.5 text-[#4A6B57] hover:bg-[#EBF1EC] rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <GitCompare className="w-3.5 h-3.5" />
+                          <span className="hidden lg:inline text-[11px] font-medium">Versions</span>
                         </button>
                         <button
                           type="button"
@@ -213,6 +267,89 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigate }) => {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Feature 9: Version Tracking & Comparison Panel */}
+      <div className="bg-white border border-[#DCE4DD] rounded-xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#18201B] flex items-center gap-2">
+              <GitCompare className="w-4 h-4 text-[#4A6B57]" />
+              <span>Version Comparison & Similarity Delta</span>
+            </h3>
+            <p className="text-xs text-[#5B6860]">
+              Compare any two saved submissions to inspect similarity changes and line-by-line text diffs.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={v1Id}
+              onChange={(e) => setV1Id(e.target.value)}
+              className="px-3 py-1.5 text-xs border border-[#DCE4DD] rounded-lg"
+            >
+              <option value="">Select Base Version</option>
+              {analyses.map((a) => (
+                <option key={a.id} value={a.id}>#{a.id} · {a.title.slice(0, 32)} ({a.similarityPercentage}%)</option>
+              ))}
+            </select>
+            <select
+              value={v2Id}
+              onChange={(e) => setV2Id(e.target.value)}
+              className="px-3 py-1.5 text-xs border border-[#DCE4DD] rounded-lg"
+            >
+              <option value="">Select Revised Version</option>
+              {analyses.map((a) => (
+                <option key={a.id} value={a.id}>#{a.id} · {a.title.slice(0, 32)} ({a.similarityPercentage}%)</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleCompare}
+              className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#4A6B57] hover:bg-[#385343] rounded-lg cursor-pointer"
+            >
+              Compare Versions
+            </button>
+          </div>
+        </div>
+
+        {compareError && <p className="text-xs text-rose-700">{compareError}</p>}
+
+        {versionChain && (
+          <div className="p-3.5 rounded-xl bg-[#F7F8F5] border border-[#DCE4DD] text-xs space-y-2">
+            <span className="font-bold text-[#18201B] block">Version Chain ({versionChain.length} revision(s))</span>
+            <div className="flex flex-wrap gap-2">
+              {versionChain.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => onNavigate('result', v.id)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#DCE4DD] hover:bg-[#EBF1EC] cursor-pointer"
+                >
+                  v{v.versionNumber} (#{v.id}) · {v.similarityPercentage}% ({v.similarityDelta >= 0 ? `+${v.similarityDelta}` : v.similarityDelta}%)
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {comparison && (
+          <div className="space-y-3 pt-2 border-t border-[#EDF2EE] text-xs">
+            <div className="flex flex-wrap gap-4">
+              <span className="px-3 py-1 rounded-lg bg-[#F7F8F5] border border-[#DCE4DD]">
+                Base #{comparison.v1.id}: <strong>{comparison.v1.similarityPercentage}%</strong>
+              </span>
+              <span className="px-3 py-1 rounded-lg bg-[#F7F8F5] border border-[#DCE4DD]">
+                Revised #{comparison.v2.id}: <strong>{comparison.v2.similarityPercentage}%</strong>
+              </span>
+              <span className={`px-3 py-1 rounded-lg font-bold ${comparison.similarityDelta <= 0 ? 'bg-[#EBF1EC] text-[#385343]' : 'bg-rose-50 text-rose-700'}`}>
+                Delta: {comparison.similarityDelta > 0 ? `+${comparison.similarityDelta}` : comparison.similarityDelta}%
+              </span>
+            </div>
+            <pre className="p-3 rounded-xl bg-[#18201B] text-[#EBF1EC] text-[11px] font-mono overflow-x-auto max-h-56">
+              {comparison.diffLines.length ? comparison.diffLines.join('\n') : 'No textual differences between selected versions.'}
+            </pre>
           </div>
         )}
       </div>

@@ -17,6 +17,7 @@ from flask_limiter.util import get_remote_address
 
 from backend.config import Config
 from backend.models import db, User
+from backend.routes.advanced_routes import advanced_bp
 from backend.routes.analysis_routes import analysis_bp
 from backend.routes.auth_routes import auth_bp
 from backend.security.auth import hash_password
@@ -54,6 +55,7 @@ def create_app(config_class=Config):
     # 4. Register API Blueprints
     app.register_blueprint(auth_bp)
     app.register_blueprint(analysis_bp)
+    app.register_blueprint(advanced_bp)
 
     # 5. Inject Hardened HTTP Security Headers
     @app.after_request
@@ -152,6 +154,7 @@ def create_app(config_class=Config):
     with app.app_context():
         try:
             db.create_all()
+            _ensure_analysis_columns()
             _seed_demo_users()
         except Exception as e:
             print(f"[Database Initialization Warning] {e}")
@@ -163,6 +166,32 @@ def create_app(config_class=Config):
             print(f"[SMTP Validation Warning] {e}")
 
     return app
+
+
+def _ensure_analysis_columns():
+    """Add new columns to existing SQLite/MySQL analyses table if missing."""
+    from sqlalchemy import inspect, text
+    inspector = inspect(db.engine)
+    if 'analyses' not in inspector.get_table_names():
+        return
+    existing = {col['name'] for col in inspector.get_columns('analyses')}
+    column_defs = {
+        'research_similarity': 'FLOAT NOT NULL DEFAULT 0.0',
+        'web_similarity': 'FLOAT NOT NULL DEFAULT 0.0',
+        'database_similarity': 'FLOAT NOT NULL DEFAULT 0.0',
+        'parent_analysis_id': 'INTEGER NULL',
+        'version_number': 'INTEGER NOT NULL DEFAULT 1',
+        'review_status': "VARCHAR(32) NOT NULL DEFAULT 'PENDING_REVIEW'",
+        'teacher_feedback': 'TEXT NULL',
+        'reviewed_by': 'INTEGER NULL',
+        'reviewed_at': 'DATETIME NULL',
+        'batch_id': 'INTEGER NULL',
+        'extra_data': 'JSON NULL'
+    }
+    for col_name, col_def in column_defs.items():
+        if col_name not in existing:
+            db.session.execute(text(f"ALTER TABLE analyses ADD COLUMN {col_name} {col_def}"))
+    db.session.commit()
 
 
 def _seed_demo_users():

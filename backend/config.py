@@ -90,7 +90,7 @@ class Config:
 
     # File Upload Security Controls
     MAX_CONTENT_LENGTH = int(os.getenv('MAX_UPLOAD_SIZE', str(25 * 1024 * 1024)))  # 25 MB max request
-    MAX_DOCUMENT_WORDS = 10000
+    MAX_DOCUMENT_WORDS = int(os.getenv('MAX_DOCUMENT_WORDS', '25000'))
     ALLOWED_EXTENSIONS = {'.pdf', '.docx', '.doc', '.txt'}
     UPLOAD_FOLDER = os.path.join(basedir, 'storage', 'uploads')
     LOG_FOLDER = os.path.join(basedir, 'logs')
@@ -123,6 +123,14 @@ class Config:
     OTP_MAX_ATTEMPTS = 5
     REQUIRE_EMAIL_OTP = os.getenv('REQUIRE_EMAIL_OTP', 'false').lower() in ('true', '1')
 
+    # Academic Research Paper Detection APIs
+    ENABLE_RESEARCH_PAPER_CHECK = os.getenv('ENABLE_RESEARCH_PAPER_CHECK', 'true').lower() in ('true', '1')
+    SEMANTIC_SCHOLAR_API_KEY = os.getenv('SEMANTIC_SCHOLAR_API_KEY', '').strip()
+    OPENALEX_MAILTO = os.getenv('OPENALEX_MAILTO', '').strip()
+    CROSSREF_MAILTO = os.getenv('CROSSREF_MAILTO', '').strip()
+    RESEARCH_API_TIMEOUT = int(os.getenv('RESEARCH_API_TIMEOUT', '8'))
+    RESEARCH_PAPER_CACHE_TTL = int(os.getenv('RESEARCH_PAPER_CACHE_TTL', '900'))
+
     # CORS Settings (Restricted to authorized frontend)
     CORS_ORIGINS = [
         origin.strip()
@@ -141,6 +149,7 @@ class TestConfig(Config):
     ENV = 'testing'
     REQUIRE_EMAIL_OTP = True
     OTP_DEV_MODE = True
+    ENABLE_RESEARCH_PAPER_CHECK = False
     RESEND_API_KEY = ''
     BREVO_API_KEY = ''
     SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'

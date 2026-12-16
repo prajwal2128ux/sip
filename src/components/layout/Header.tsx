@@ -28,7 +28,13 @@ const PAGE_TITLES: Record<PageRoute, { title: string; subtitle: string }> = {
   reports: { title: 'Reports Archive', subtitle: 'View and download generated originality certificates' },
   history: { title: 'Analysis History', subtitle: 'Log of all completed plagiarism checks' },
   profile: { title: 'Academic Profile', subtitle: 'User settings, affiliation, and activity summary' },
-  subscription: { title: 'Subscription & Tier', subtitle: 'Active academic plan and upcoming institutional features' }
+  subscription: { title: 'Subscription & Tier', subtitle: 'Active academic plan and upcoming institutional features' },
+  'forgot-password': { title: 'Forgot Password', subtitle: 'Reset your academic account password' },
+  'account-security': { title: 'Account Security', subtitle: 'Two-factor authentication and security settings' },
+  'research-library': { title: 'Research Paper Library', subtitle: 'Index, search, and manage academic reference papers' },
+  'batch-check': { title: 'Batch Document Checking', subtitle: 'Upload and analyze multiple PDF, DOCX, or TXT files concurrently' },
+  'teacher-review': { title: 'Teacher Review Dashboard', subtitle: 'Inspect student submissions, add feedback, and approve or flag reports' },
+  'verify-certificate': { title: 'Verify Integrity Certificate', subtitle: 'Authenticate PlagiCheck certificate codes and review verification scope' }
 };
 
 export const Header: React.FC<HeaderProps> = ({
@@ -67,26 +73,19 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200 text-xs">
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                apiStatus.isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+                apiStatus.isConnected ? 'bg-emerald-500' : 'bg-[#4A6B57]'
               }`}
             />
-            <span className="text-slate-500">API:</span>
-            <span className="font-semibold text-slate-700">
-              {apiStatus.isConnected ? 'Active' : 'Built-in'}
+            <span className="text-slate-600 font-medium">
+              {apiStatus.isConnected ? 'Academic Engine Active' : 'Academic & Web Engine'}
             </span>
-          </div>
-
-          <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-800">
-            <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="text-emerald-700 font-medium">Search Engines:</span>
-            <span className="font-semibold text-emerald-900">Wikipedia & Multi-Search Live</span>
           </div>
 
           {currentPage !== 'checker' && (
             <button
               type="button"
               onClick={() => onNavigate('checker')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#4A6B57] hover:bg-[#385343] rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New Check</span>

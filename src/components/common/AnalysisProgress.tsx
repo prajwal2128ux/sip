@@ -3,6 +3,7 @@
  */
 
 import React from 'react';
+import { motion } from 'motion/react';
 import { CheckCircle2, Loader2, Sparkles, Database, FileText, Cpu, Search } from 'lucide-react';
 
 interface AnalysisProgressProps {
@@ -73,9 +74,11 @@ export const AnalysisProgress: React.FC<AnalysisProgressProps> = ({
               <span className="tabular-nums text-blue-600 font-bold">{progressPercent}%</span>
             </div>
             <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
-              <div
-                className="bg-blue-600 h-2.5 rounded-full transition-all duration-300 ease-out"
-                style={{ width: `${progressPercent}%` }}
+              <motion.div
+                className="bg-[#1E3A5F] h-2.5 rounded-full"
+                initial={{ width: '0%' }}
+                animate={{ width: `${progressPercent}%` }}
+                transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
               />
             </div>
           </div>

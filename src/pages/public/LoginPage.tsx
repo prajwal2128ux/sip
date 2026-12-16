@@ -169,17 +169,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-transparent flex flex-col font-sans">
       <PublicNavbar currentPage="login" onNavigate={onNavigate} />
 
       <div className="flex-1 flex items-center justify-center p-4 py-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 shadow-xs">
           {/* Header */}
           <div className="text-center mb-6">
-            <div className={`inline-flex items-center justify-center w-12 h-12 rounded-xl mb-3 ${
-              step === 'otp' ? 'bg-indigo-50 text-indigo-600' : 'bg-blue-50 text-blue-600'
-            }`}>
-              {step === 'otp' ? <KeyRound className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
+            <div className="inline-flex items-center justify-center w-11 h-11 rounded-lg mb-3 bg-[#1E3A5F] text-white">
+              {step === 'otp' ? <KeyRound className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
             </div>
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
               {step === 'otp' ? 'Email OTP Verification' : 'Sign In to PlagiCheck'}
@@ -260,7 +258,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full mt-2 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full mt-2 py-2.5 px-4 bg-[#1E3A5F] hover:bg-[#162C49] text-white font-semibold text-sm rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <LogIn className="w-4 h-4" />
                 <span>{loading ? 'Verifying Credentials...' : 'Continue with Email OTP'}</span>
@@ -297,7 +295,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               <button
                 type="submit"
                 disabled={loading || otp.length !== 6}
-                className="w-full mt-3 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full mt-3 py-2.5 px-4 bg-[#1E3A5F] hover:bg-[#162C49] text-white font-semibold text-sm rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>{loading ? 'Verifying Code...' : 'Verify & Sign In'}</span>

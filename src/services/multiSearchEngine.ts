@@ -61,83 +61,103 @@ export const CONNECTED_SEARCH_ENGINES: EngineStatus[] = [
   }
 ];
 
+// In-memory 5-minute TTL cache (bounded to 100 entries) to avoid redundant API calls
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_SIZE = 100;
+const _searchCache = new Map<string, { expiresAt: number; docs: ReferenceDocument[] }>();
+
+function getCached(key: string): ReferenceDocument[] | null {
+  const entry = _searchCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    _searchCache.delete(key);
+    return null;
+  }
+  return entry.docs;
+}
+
+function setCached(key: string, docs: ReferenceDocument[]): void {
+  if (_searchCache.size >= MAX_CACHE_SIZE) {
+    const oldestKey = _searchCache.keys().next().value;
+    if (oldestKey !== undefined) _searchCache.delete(oldestKey);
+  }
+  _searchCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, docs });
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const parentSignal = init.signal;
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
 // Helper to strip HTML tags from snippets
 function cleanSnippet(html: string): string {
   return html.replace(/<[^>]*>?/gm, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim();
 }
 
 /**
- * 1. Query Wikipedia Live Search API + Full Intro Page Extracts
+ * 1. Query Wikipedia Live Search API + Batched Full Intro Extracts (1 extract request for all hits)
  */
 async function queryWikipediaLive(topic: string, signal: AbortSignal): Promise<ReferenceDocument[]> {
   const results: ReferenceDocument[] = [];
   try {
     const isBrowser = typeof window !== 'undefined';
-    // Use /api/wiki in browser to route through Vite proxy with Wikimedia User-Agent
     const primaryBase = isBrowser ? '/api/wiki' : 'https://en.wikipedia.org';
-    const fallbackBase = 'https://en.wikipedia.org';
-
     const reqHeaders: Record<string, string> = isBrowser
       ? {}
       : { 'User-Agent': 'PlagiCheckAcademic/1.0 (academic integrity checker; contact@plagicheck.edu)' };
 
-    let searchData: any = null;
+    const searchUrl = `${primaryBase}/w/api.php?action=query&list=search&srlimit=3&srsearch=${encodeURIComponent(
+      topic
+    )}&utf8=&format=json&origin=*`;
+    const res = await fetchWithTimeout(searchUrl, { headers: reqHeaders, signal }, 1500);
+    if (!res.ok) return results;
+
+    const searchData = await res.json();
+    const searchHits = searchData?.query?.search;
+    if (!Array.isArray(searchHits) || searchHits.length === 0) return results;
+
+    const topHits = searchHits.slice(0, 3);
+    const batchedTitles = topHits.map((h: any) => h.title).join('|');
+    const extractByTitle = new Map<string, string>();
 
     try {
-      const searchUrl = `${primaryBase}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-        topic
-      )}&utf8=&format=json&origin=*`;
-      const res = await fetch(searchUrl, { headers: reqHeaders, signal });
-      if (res.ok) {
-        searchData = await res.json();
+      const extractUrl = `${primaryBase}/w/api.php?action=query&prop=extracts&exintro=true&explaintext=true&titles=${encodeURIComponent(
+        batchedTitles
+      )}&format=json&origin=*`;
+      const extRes = await fetchWithTimeout(extractUrl, { headers: reqHeaders, signal }, 1500);
+      if (extRes.ok) {
+        const extData = await extRes.json();
+        const pages = extData?.query?.pages || {};
+        for (const page of Object.values<any>(pages)) {
+          if (page?.title && page?.extract && page.extract.length > 30) {
+            extractByTitle.set(String(page.title).toLowerCase(), page.extract);
+          }
+        }
       }
     } catch {
-      // Retry via direct Wikimedia endpoint
-      const searchUrl = `${fallbackBase}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-        topic
-      )}&utf8=&format=json&origin=*`;
-      const res = await fetch(searchUrl, { headers: reqHeaders, signal });
-      if (res.ok) {
-        searchData = await res.json();
-      }
+      // Fall back to search snippets
     }
 
-    const searchHits = searchData?.query?.search;
-
-    if (Array.isArray(searchHits) && searchHits.length > 0) {
-      for (const hit of searchHits.slice(0, 3)) {
-        const cleanTitle = hit.title;
-        let snippetText = cleanSnippet(hit.snippet);
-
-        // Fetch full introductory extract via prop=extracts (plain unescaped text)
-        try {
-          const extractUrl = `${primaryBase}/w/api.php?action=query&prop=extracts&exintro=true&explaintext=true&titles=${encodeURIComponent(
-            cleanTitle
-          )}&format=json&origin=*`;
-          const extRes = await fetch(extractUrl, { headers: reqHeaders, signal });
-          if (extRes.ok) {
-            const extData = await extRes.json();
-            const pages = extData?.query?.pages;
-            if (pages) {
-              const firstKey = Object.keys(pages)[0];
-              if (pages[firstKey]?.extract && pages[firstKey].extract.length > 30) {
-                snippetText = pages[firstKey].extract;
-              }
-            }
-          }
-        } catch {
-          // Fall back to search snippet
-        }
-
-        results.push({
-          id: `wiki-live-${hit.pageid || Math.random().toString(36).substring(2, 7)}`,
-          title: `Wikipedia: ${cleanTitle}`,
-          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(cleanTitle.replace(/\s+/g, '_'))}`,
-          sourceType: 'Wikipedia',
-          content: snippetText,
-          searchEngine: 'Wikipedia Live API'
-        });
-      }
+    for (const hit of topHits) {
+      const cleanTitle = hit.title;
+      const snippetText = extractByTitle.get(String(cleanTitle).toLowerCase()) || cleanSnippet(hit.snippet || '');
+      results.push({
+        id: `wiki-live-${hit.pageid || Math.random().toString(36).substring(2, 7)}`,
+        title: `Wikipedia: ${cleanTitle}`,
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(cleanTitle.replace(/\s+/g, '_'))}`,
+        sourceType: 'Wikipedia',
+        content: snippetText,
+        searchEngine: 'Wikipedia Live API'
+      });
     }
   } catch {
     // Handled gracefully
@@ -326,33 +346,62 @@ export async function searchAllConnectedEngines(
   onEngineProgress?: (engineName: string, count: number) => void
 ): Promise<ReferenceDocument[]> {
   const { primaryTopic, secondaryQuery, phraseQuery } = extractSearchTopics(submittedText);
+  const cacheKey = `${primaryTopic.toLowerCase()}|${secondaryQuery.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    onEngineProgress?.('Loaded cached search references', cached.length);
+    return cached;
+  }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 2200);
+  const timeoutId = setTimeout(() => controller.abort(), 2400);
+
+  const primaryTokens = new Set(primaryTopic.toLowerCase().split(/\s+/));
+  const phraseTokens = phraseQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const overlapCount = phraseTokens.filter((t) => primaryTokens.has(t)).length;
+  const runPhraseWiki = Boolean(
+    phraseQuery &&
+      phraseQuery.toLowerCase() !== primaryTopic.toLowerCase() &&
+      overlapCount < Math.ceil(phraseTokens.length * 0.75)
+  );
 
   try {
-    onEngineProgress?.('Querying Wikipedia Live API & 3 Search Engines...', 0);
+    onEngineProgress?.('Querying Wikipedia, DuckDuckGo, Crossref & Open Library in parallel...', 0);
 
-    const [wikiDocs, phraseWikiDocs, ddgDocs, crossrefDocs, openLibDocs] = await Promise.all([
-      queryWikipediaLive(primaryTopic, controller.signal),
-      phraseQuery && phraseQuery !== primaryTopic
-        ? queryWikipediaLive(phraseQuery, controller.signal)
-        : Promise.resolve([]),
-      queryDuckDuckGo(primaryTopic, controller.signal),
-      queryCrossrefAcademic(primaryTopic || secondaryQuery, controller.signal),
-      queryOpenLibrary(primaryTopic, controller.signal)
+    let totalFound = 0;
+    const track = (label: string, promise: Promise<ReferenceDocument[]>) =>
+      promise.then((docs) => {
+        totalFound += docs.length;
+        onEngineProgress?.(`${label} (${docs.length} found)`, totalFound);
+        return docs;
+      });
+
+    const settled = await Promise.allSettled([
+      track('Wikipedia Live API', queryWikipediaLive(primaryTopic, controller.signal)),
+      runPhraseWiki
+        ? track('Wikipedia Keyphrase', queryWikipediaLive(phraseQuery, controller.signal))
+        : Promise.resolve([] as ReferenceDocument[]),
+      track('DuckDuckGo Web', queryDuckDuckGo(primaryTopic, controller.signal)),
+      track('Crossref Academic', queryCrossrefAcademic(primaryTopic || secondaryQuery, controller.signal)),
+      track('Open Library', queryOpenLibrary(primaryTopic, controller.signal))
     ]);
 
     clearTimeout(timeoutId);
 
-    const combined: ReferenceDocument[] = [
-      ...wikiDocs,
-      ...phraseWikiDocs,
-      ...crossrefDocs,
-      ...ddgDocs,
-      ...openLibDocs
-    ];
+    const seenUrls = new Set<string>();
+    const combined: ReferenceDocument[] = [];
+    for (const outcome of settled) {
+      if (outcome.status !== 'fulfilled') continue;
+      for (const doc of outcome.value) {
+        const key = (doc.url || doc.title).toLowerCase();
+        if (!seenUrls.has(key)) {
+          seenUrls.add(key);
+          combined.push(doc);
+        }
+      }
+    }
 
+    setCached(cacheKey, combined);
     onEngineProgress?.('Search engines responded with references', combined.length);
     return combined;
   } catch {

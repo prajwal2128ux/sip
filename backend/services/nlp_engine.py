@@ -58,11 +58,6 @@ REFERENCE_CORPUS = [
         'name': 'Open Encyclopedia: Automobile & Transportation',
         'url': 'https://en.wikipedia.org/wiki/Car',
         'text': "Cars are one of the most important inventions in modern transportation. They are motor vehicles designed to carry people and goods from one place to another. Cars make travelling faster, easier, and more comfortable. They are widely used for personal transportation, business, tourism, and emergency services. A car consists of several important components, such as the engine, transmission, wheels, brakes, steering system, battery, and suspension."
-    },
-    {
-        'name': 'IEEE Journal: Distributed Telemetry & Multi-Device OS',
-        'url': 'https://ieeexplore.ieee.org/document/telemetry-2024',
-        'text': "In this dissertation, we present an ambient multi-device screen time correlation engine designed to track user digital engagement across heterogeneous desktop and mobile endpoints. Experimental evaluations over 45 participants demonstrate an aggregate session attribution accuracy of 94.6% with a mean synchronization latency of 22ms. As noted by Smith et al., cross-device context switches significantly exacerbate cognitive fragmentation."
     }
 ]
 
@@ -133,89 +128,391 @@ def split_sentences(text: str) -> list[str]:
     return sentences if sentences else [text.strip()]
 
 
+AI_FORMAL_TRANSITIONS = [
+    r'\bmoreover\b',
+    r'\bfurthermore\b',
+    r'\badditionally\b',
+    r'\bconsequently\b',
+    r'\bnevertheless\b',
+    r'\bnonetheless\b',
+    r'\bnotably\b',
+    r'\bcrucially\b',
+    r'\bsignificantly\b',
+    r'\bultimately\b',
+    r'\bin summary\b',
+    r'\bin conclusion\b',
+    r'\boverall,?\b',
+    r'\bthis underscores\b',
+    r'\bit is worth noting\b',
+    r'\bwide range of\b',
+    r'\ba variety of\b',
+    r'\bplays a (?:pivotal|crucial|vital|fundamental|key|significant) role\b',
+    r'\bserves? as a\b',
+    r'\bessential for\b',
+    r'\bhas emerged as\b',
+    r'\bin recent years\b',
+    r'\bcannot be overstated\b'
+]
+
+HEDGING_PASSIVE_RE = re.compile(
+    r'\b(?:is|are|was|were|be|been)\s+\w+(?:ed|en)\b|\b(?:widely|increasingly|typically|generally|often|commonly)\b',
+    re.IGNORECASE
+)
+
+HUMAN_VOICE_RE = re.compile(
+    r"(?:\b(?:i|we|my|our|us)\b|\b\w+n't\b|\b\w+'(?:re|ve|ll|d|m)\b|\b(?:frankly|honestly|actually|pretty|tricky|basically|weird|stuff|things|kind of|sort of)\b|[!?]|\([^)]{3,40}\))",
+    re.IGNORECASE
+)
+
+def _compute_doc_ai_stats(full_text: str, sentences: list[str]) -> dict:
+    """Compute document-level linguistic features for AI authorship estimation."""
+    tokens = tokenize(full_text, remove_stopwords=False)
+    word_count = len(tokens)
+    lengths = [len(tokenize(s, remove_stopwords=False)) for s in sentences if s.strip()]
+    mean_len = sum(lengths) / len(lengths) if lengths else 0.0
+    variance = sum((l - mean_len) ** 2 for l in lengths) / len(lengths) if lengths else 0.0
+    std_dev = math.sqrt(variance)
+    burstiness_cv = (std_dev / mean_len) if mean_len > 0 else 0.0
+
+    # Guiraud's Root TTR normalizes vocabulary richness across document lengths
+    unique_tokens = len(set(tokens))
+    root_ttr = unique_tokens / math.sqrt(max(1, word_count))
+
+    # Repeated 3-gram phrasing ratio
+    trigrams = [tuple(tokens[i:i + 3]) for i in range(max(0, len(tokens) - 2))]
+    repeated_trigram_ratio = (
+        (len(trigrams) - len(set(trigrams))) / max(1, len(trigrams))
+        if trigrams else 0.0
+    )
+
+    # Repeated sentence starter uniformity
+    starters = [tokenize(s, remove_stopwords=False)[0] for s in sentences if tokenize(s, remove_stopwords=False)]
+    starter_uniformity = (
+        1.0 - (len(set(starters)) / max(1, len(starters)))
+        if len(starters) >= 3 else 0.0
+    )
+
+    lowered = full_text.lower()
+    cliche_count = sum(len(re.findall(p, lowered)) for p in AI_CLICHE_PHRASES)
+    transition_count = sum(len(re.findall(p, lowered)) for p in AI_FORMAL_TRANSITIONS)
+    hedging_count = len(HEDGING_PASSIVE_RE.findall(full_text))
+    human_voice_count = len(HUMAN_VOICE_RE.findall(full_text))
+
+    is_inconclusive = word_count < 50 or len(sentences) < 3
+
+    return {
+        'wordCount': word_count,
+        'sentenceCount': len(sentences),
+        'meanLen': mean_len,
+        'stdDev': std_dev,
+        'burstinessCV': burstiness_cv,
+        'rootTTR': root_ttr,
+        'repeatedTrigramRatio': repeated_trigram_ratio,
+        'starterUniformity': starter_uniformity,
+        'clicheCount': cliche_count,
+        'transitionCount': transition_count,
+        'hedgingCount': hedging_count,
+        'humanVoiceCount': human_voice_count,
+        'isInconclusive': is_inconclusive
+    }
+
+
+def analyze_sentence_ai(sentence: str, doc_stats: dict) -> tuple[bool, float, list[str]]:
+    """
+    Score an individual sentence (0-100% AI likelihood) using multiple linguistic signals
+    and return human-readable reasons for any elevated score.
+    """
+    if doc_stats.get('isInconclusive'):
+        return False, 0.0, ['Insufficient document length for reliable sentence-level AI attribution']
+
+    s_lower = sentence.lower()
+    s_tokens = tokenize(sentence, remove_stopwords=False)
+    s_len = len(s_tokens)
+    reasons: list[str] = []
+    score = 18.0  # neutral baseline
+
+    # 1. Explicit LLM boilerplate cliches
+    cliche_hits = sum(1 for p in AI_CLICHE_PHRASES if re.search(p, s_lower))
+    if cliche_hits > 0:
+        score += min(45.0, cliche_hits * 28.0)
+        reasons.append('Contains formulaic LLM discourse phrasing')
+
+    # 2. Formal transition adverbials / academic AI connectors
+    trans_hits = sum(1 for p in AI_FORMAL_TRANSITIONS if re.search(p, s_lower))
+    if trans_hits > 0:
+        score += min(28.0, trans_hits * 14.0)
+        reasons.append('Uses structured AI-typical transition markers')
+
+    # 3. Hedging / passive-voice density
+    hedge_hits = len(HEDGING_PASSIVE_RE.findall(sentence))
+    if hedge_hits >= 1:
+        score += min(16.0, hedge_hits * 8.0)
+        reasons.append('Exhibits passive/hedging syntactic construction')
+
+    # 4. Sentence length uniformity relative to document mean & low burstiness
+    mean_len = doc_stats['meanLen']
+    cv = doc_stats['burstinessCV']
+    if cv < 0.30 and s_len >= 10 and abs(s_len - mean_len) <= 4.5:
+        score += 18.0
+        reasons.append('Uniform sentence length matching low document burstiness')
+
+    # 5. Balanced multi-clause symmetry (commas + formal length without human voice)
+    comma_count = sentence.count(',')
+    human_hits = len(HUMAN_VOICE_RE.findall(sentence))
+    if comma_count >= 2 and s_len >= 16 and human_hits == 0:
+        score += 10.0
+        reasons.append('Symmetrical multi-clause cadence with impersonal tone')
+
+    # 6. Human voice / informal / first-person / contraction counter-signal
+    if human_hits > 0:
+        score -= min(28.0, human_hits * 11.0)
+
+    # 7. Very short punchy sentence (< 8 words) reduces AI predictability
+    if s_len < 8:
+        score -= 10.0
+
+    bounded = round(min(96.0, max(4.0, score)), 1)
+    is_ai = bounded >= 48.0
+    if is_ai and not reasons:
+        reasons.append('Elevated predictability and uniform syntactic rhythm')
+    return is_ai, bounded, reasons
+
+
 def detect_ai_patterns(sentence: str, full_text: str) -> tuple[bool, float]:
-    """
-    Evaluate linguistic indicators of Large Language Model generation:
-    - AI boilerplate cliches
-    - Low variance in sentence length (burstiness deficit)
-    - High frequency of formal transition adverbials
-    """
-    sentence_lower = sentence.lower()
-    cliche_score = 0
-    for pat in AI_CLICHE_PHRASES:
-        if re.search(pat, sentence_lower):
-            cliche_score += 35
-
-    # Check sentence length consistency across document
+    """Backwards-compatible sentence-level AI detector wrapper."""
     sentences = split_sentences(full_text)
-    lengths = [len(tokenize(s)) for s in sentences if s]
-    if len(lengths) > 2:
-        mean_len = sum(lengths) / len(lengths)
-        variance = sum((l - mean_len) ** 2 for l in lengths) / len(lengths)
-        # Uniform length across long text is typical of GPT default output
-        if variance < 15 and len(sentences) >= 4:
-            cliche_score += 20
-
-    ai_prob = min(98.0, max(5.0, float(cliche_score + 10)))
-    is_ai = ai_prob >= 60.0
-    return is_ai, round(ai_prob, 1)
+    stats = _compute_doc_ai_stats(full_text, sentences)
+    is_ai, score, _ = analyze_sentence_ai(sentence, stats)
+    return is_ai, score
 
 
-def analyze_document_plagiarism(submitted_text: str) -> dict:
+def _best_corpus_match(sentence: str, corpus_docs: list[dict]) -> tuple[float, dict | None, str]:
+    """Compare a single sentence against a list of {'name', 'url', 'text'} documents."""
+    from backend.services.research_paper_service import _is_excluded_academic_boilerplate, _stem_token
+
+    if _is_excluded_academic_boilerplate(sentence):
+        return 0.0, None, ""
+
+    sent_tokens = tokenize(sentence, remove_stopwords=True)
+    sent_words = tokenize(sentence, remove_stopwords=False)
+    if len(sent_tokens) < 5:
+        return 0.0, None, ""
+    sent_ngrams_3 = get_ngrams(sent_words, 3)
+    sent_ngrams_2 = get_ngrams(sent_words, 2)
+    sent_norm = normalize_text(sentence)
+    sent_stems = {_stem_token(w) for w in sent_tokens}
+
+    best_score = 0.0
+    best_source = None
+    best_excerpt = ""
+
+    for ref in corpus_docs:
+        ref_text = ref.get('text') or ''
+        if not ref_text:
+            continue
+        ref_norm = ref.get('_norm')
+        if ref_norm is None:
+            ref_norm = normalize_text(ref_text)
+            ref['_norm'] = ref_norm
+        if len(sent_norm) >= 25 and sent_norm in ref_norm:
+            return 95.0, ref, ref_text[:200] + ("..." if len(ref_text) > 200 else "")
+
+        prepped_sents = ref.get('_prepped_sents')
+        if prepped_sents is None:
+            prepped_sents = []
+            for ref_sent in split_sentences(ref_text):
+                ref_tokens = tokenize(ref_sent, remove_stopwords=True)
+                if len(ref_tokens) < 4:
+                    continue
+                ref_words_all = tokenize(ref_sent, remove_stopwords=False)
+                prepped_sents.append((
+                    ref_sent,
+                    ref_tokens,
+                    set(ref_tokens),
+                    {_stem_token(w) for w in ref_tokens},
+                    get_ngrams(ref_words_all, 2),
+                    get_ngrams(ref_words_all, 3)
+                ))
+            ref['_prepped_sents'] = prepped_sents
+
+        sent_token_set = set(sent_tokens)
+        for ref_sent, ref_tokens, ref_token_set, ref_stem_set, ref_ngrams_2, ref_ngrams_3 in prepped_sents:
+            cos_sim = compute_cosine_similarity(sent_tokens, ref_tokens)
+            j2 = compute_jaccard_similarity(sent_ngrams_2, ref_ngrams_2)
+            j3 = compute_jaccard_similarity(sent_ngrams_3, ref_ngrams_3)
+            containment = len(sent_token_set & ref_token_set) / len(sent_token_set)
+            stem_containment = len(sent_stems & ref_stem_set) / len(sent_stems)
+            sim_pct = (cos_sim * 0.35 + max(containment, stem_containment * 0.92) * 0.35 + j2 * 0.15 + j3 * 0.15) * 100.0
+            if sim_pct > best_score:
+                best_score = sim_pct
+                best_source = ref
+                best_excerpt = ref_sent[:220] + ("..." if len(ref_sent) > 220 else "")
+
+    return round(best_score, 1), best_source, best_excerpt
+
+
+def analyze_document_plagiarism(
+    submitted_text: str,
+    existing_docs: list[dict] | None = None,
+    include_research_papers: bool = True,
+    indexed_papers: list[dict] | None = None
+) -> dict:
     """
-    Full academic plagiarism and AI analysis pipeline.
-    Returns complete report payload matching frontend requirements.
+    Unified 4-channel academic plagiarism and AI analysis pipeline:
+    1. Web-based plagiarism detection
+    2. Research paper-based plagiarism detection (OpenAlex, Crossref, Semantic Scholar, Europe PMC + Indexed Library)
+    3. Existing document/database-based plagiarism detection
+    4. AI-generated content detection
     """
+    from backend.services.ai_detector import analyze_document_ai
+    from backend.services.research_paper_service import detect_research_paper_plagiarism
+    from backend.services.citation_checker import check_citations_and_references
+
     start_time = time.time()
     sentences = split_sentences(submitted_text)
-    submitted_tokens = tokenize(submitted_text, remove_stopwords=True)
     all_tokens = tokenize(submitted_text, remove_stopwords=False)
 
     word_count = len(all_tokens)
     char_count = len(submitted_text)
     sentence_count = len(sentences)
 
+    # Channel 2: Research paper plagiarism detection
+    research_result = (
+        detect_research_paper_plagiarism(submitted_text)
+        if include_research_papers
+        else {
+            'researchPaperSimilarity': 0.0,
+            'researchPaperMatches': [],
+            'researchSourceStatuses': [],
+            'papersCheckedCount': 0,
+            'sentenceMatches': {}
+        }
+    )
+    research_sent_matches = research_result.get('sentenceMatches', {})
+
+    db_corpus = [
+        {
+            'name': f"Internal Repository: {d['title']}",
+            'url': f"plagicheck://analysis/{d['id']}",
+            'text': d['text'],
+            'category': 'database'
+        }
+        for d in (existing_docs or [])
+        if d.get('text') and normalize_text(d['text']) != normalize_text(submitted_text)
+    ]
+
+    library_corpus = [
+        {
+            'name': f"Research Library: {p['title']} ({p.get('authors', 'Unknown')})",
+            'url': f"plagicheck://library/{p['id']}",
+            'text': p['extractedText'],
+            'category': 'research_library',
+            'paperId': p['id'],
+            'authors': p.get('authors', 'Unknown'),
+            'year': p.get('publicationYear'),
+            'doi': p.get('doi')
+        }
+        for p in (indexed_papers or [])
+        if p.get('extractedText') and normalize_text(p['extractedText']) != normalize_text(submitted_text)
+    ]
+
+    web_corpus = [{**r, 'category': 'web'} for r in REFERENCE_CORPUS]
+
     matches = []
     source_stats = {}
     matched_sentence_count = 0
-    ai_sentence_count = 0
+    exact_matched_words = 0
+    paraphrased_matched_words = 0
+    web_matched_words = 0
+    db_matched_words = 0
+    lib_matched_words = 0
+    lib_paper_matches: dict[str, dict] = {}
+
+    ai_doc_result = analyze_document_ai(submitted_text, sentences)
+    doc_ai_stats = ai_doc_result['docStats']
+    sent_ai_results = ai_doc_result['sentenceResults']
 
     curr_idx = 0
     for idx, sentence in enumerate(sentences):
-        sent_tokens = tokenize(sentence, remove_stopwords=True)
-        sent_ngrams_3 = get_ngrams(tokenize(sentence, remove_stopwords=False), 3)
+        sent_word_len = max(1, len(tokenize(sentence, remove_stopwords=False)))
+        web_score, web_src, web_excerpt = _best_corpus_match(sentence, web_corpus)
+        db_score, db_src, db_excerpt = _best_corpus_match(sentence, db_corpus)
+        lib_score, lib_src, lib_excerpt = _best_corpus_match(sentence, library_corpus)
+        res_match = research_sent_matches.get(idx)
+        res_score = res_match['similarityScore'] if res_match else 0.0
 
-        best_score = 0.0
-        best_source = None
-        best_matched_excerpt = ""
+        if web_score >= 38.0:
+            web_matched_words += sent_word_len
+        if db_score >= 38.0:
+            db_matched_words += sent_word_len
+        if lib_score >= 36.0:
+            lib_matched_words += sent_word_len
 
-        # Compare sentence against reference database
-        for ref in REFERENCE_CORPUS:
-            ref_tokens = tokenize(ref['text'], remove_stopwords=True)
-            ref_ngrams_3 = get_ngrams(tokenize(ref['text'], remove_stopwords=False), 3)
+        # Pick strongest attribution among the plagiarism channels
+        best_score = max(web_score, db_score, lib_score, res_score)
+        best_category = None
+        best_source_name = None
+        best_source_url = None
+        best_matched_excerpt = None
+        is_research_paper = False
 
-            cos_sim = compute_cosine_similarity(sent_tokens, ref_tokens)
-            jaccard_sim = compute_jaccard_similarity(sent_ngrams_3, ref_ngrams_3)
+        if best_score >= 36.0:
+            if res_score >= web_score and res_score >= db_score and res_score >= lib_score and res_match:
+                best_category = 'research_paper'
+                best_source_name = res_match['sourceName']
+                best_source_url = res_match['sourceUrl']
+                best_matched_excerpt = res_match['matchedSourceExcerpt']
+                is_research_paper = True
+            elif lib_score >= web_score and lib_score >= db_score and lib_src:
+                best_category = 'research_library'
+                best_source_name = lib_src['name']
+                best_source_url = lib_src['url']
+                best_matched_excerpt = lib_excerpt
+                is_research_paper = True
+                lib_url = lib_src['url']
+                if lib_url not in lib_paper_matches:
+                    lib_paper_matches[lib_url] = {
+                        'title': lib_src['name'].replace('Research Library: ', ''),
+                        'authors': [lib_src.get('authors', 'Unknown')],
+                        'publicationYear': lib_src.get('year'),
+                        'doi': lib_src.get('doi'),
+                        'sourceUrl': lib_url,
+                        'provider': 'Indexed Research Library',
+                        'comparisonScope': 'full_text',
+                        'similarityPercentage': 0.0,
+                        'matchedText': sentence,
+                        'originalText': lib_excerpt,
+                        'matchedPassages': []
+                    }
+                lib_paper_matches[lib_url]['matchedPassages'].append({
+                    'sentenceIndex': idx,
+                    'uploadedText': sentence,
+                    'originalPassage': lib_excerpt,
+                    'similarityScore': lib_score,
+                    'matchType': 'VERBATIM' if lib_score >= 68.0 else 'PARAPHRASE'
+                })
+            elif db_score >= web_score and db_src:
+                best_category = 'database'
+                best_source_name = db_src['name']
+                best_source_url = db_src['url']
+                best_matched_excerpt = db_excerpt
+            elif web_src:
+                best_category = 'web'
+                best_source_name = web_src['name']
+                best_source_url = web_src['url']
+                best_matched_excerpt = web_excerpt
 
-            combined_sim = (cos_sim * 0.6) + (jaccard_sim * 0.4)
-            sim_pct = combined_sim * 100.0
-
-            if sim_pct > best_score:
-                best_score = sim_pct
-                best_source = ref
-                best_matched_excerpt = ref['text'][:180] + "..."
-
-        is_ai, ai_score = detect_ai_patterns(sentence, submitted_text)
-        if is_ai:
-            ai_sentence_count += 1
+        is_ai, ai_score, ai_reasons = sent_ai_results[idx] if idx < len(sent_ai_results) else (False, 0.0, [])
 
         match_type = 'ORIGINAL'
         if best_score >= 68.0:
             match_type = 'VERBATIM'
             matched_sentence_count += 1
-        elif best_score >= 38.0:
+            exact_matched_words += sent_word_len
+        elif best_score >= 36.0:
             match_type = 'PARAPHRASE'
             matched_sentence_count += 1
+            paraphrased_matched_words += sent_word_len
 
         start_char = submitted_text.find(sentence, curr_idx)
         if start_char == -1:
@@ -233,35 +530,72 @@ def analyze_document_plagiarism(submitted_text: str) -> dict:
             'matchType': match_type,
             'isAiPattern': is_ai,
             'aiScore': ai_score,
-            'sourceName': best_source['name'] if best_source and best_score >= 38.0 else None,
-            'sourceUrl': best_source['url'] if best_source and best_score >= 38.0 else None,
-            'matchedSourceExcerpt': best_matched_excerpt if best_score >= 38.0 else None
+            'aiReasons': ai_reasons,
+            'sourceCategory': best_category,
+            'isResearchPaper': is_research_paper,
+            'sourceName': best_source_name,
+            'sourceUrl': best_source_url,
+            'matchedSourceExcerpt': best_matched_excerpt
         }
         matches.append(match_span)
 
-        if best_source and best_score >= 38.0:
-            s_url = best_source['url']
-            if s_url not in source_stats:
-                source_stats[s_url] = {
-                    'sourceName': best_source['name'],
-                    'sourceUrl': best_source['url'],
-                    'matchedText': best_matched_excerpt,
+        if best_source_url and best_score >= 36.0:
+            if best_source_url not in source_stats:
+                source_stats[best_source_url] = {
+                    'sourceName': best_source_name,
+                    'sourceUrl': best_source_url,
+                    'matchedText': best_matched_excerpt or '',
                     'scores': [],
-                    'matchedPhrasesCount': 0
+                    'matchedPhrasesCount': 0,
+                    'sourceCategory': best_category,
+                    'searchEngine': (
+                        'Research Paper API' if best_category == 'research_paper'
+                        else 'Internal Database' if best_category == 'database'
+                        else 'Web Reference Corpus'
+                    )
                 }
-            source_stats[s_url]['scores'].append(best_score)
-            source_stats[s_url]['matchedPhrasesCount'] += 1
+            source_stats[best_source_url]['scores'].append(best_score)
+            source_stats[best_source_url]['matchedPhrasesCount'] += 1
 
-    # Calculate overall metrics
-    if sentence_count > 0:
-        overall_similarity = min(100.0, (matched_sentence_count / sentence_count) * 100.0)
-        overall_ai = min(100.0, (ai_sentence_count / sentence_count) * 100.0)
+    # Calculate overall plagiarism metrics (word-weighted & deduplicated, independent of AI score)
+    total_words_safe = max(1, word_count)
+    exact_match_pct = round(min(100.0, (exact_matched_words / total_words_safe) * 100.0), 2)
+    paraphrased_match_pct = round(min(100.0, (paraphrased_matched_words / total_words_safe) * 100.0), 2)
+    overall_similarity = round(min(100.0, exact_match_pct + paraphrased_match_pct), 2)
+
+    # AI vs Human Likelihood from validated ML + stylometric analyzer (independent of plagiarism)
+    ai_status = ai_doc_result['aiStatus']
+    overall_ai = ai_doc_result['aiProbabilityPercentage']
+    human_pct = ai_doc_result['humanPercentage']
+    ai_verdict = ai_doc_result['aiVerdict']
+
+    web_similarity = round(min(100.0, (web_matched_words / total_words_safe) * 100.0), 2)
+    database_similarity = round(min(100.0, (db_matched_words / total_words_safe) * 100.0), 2)
+    library_similarity = round(min(100.0, (lib_matched_words / total_words_safe) * 100.0), 2)
+    ext_research_sim = round(research_result.get('researchPaperSimilarity', 0.0), 2)
+    research_similarity = round(max(ext_research_sim, library_similarity), 2)
+
+    combined_research_matches = list(research_result.get('researchPaperMatches', []))
+    for lp in lib_paper_matches.values():
+        matched_w = sum(len(tokenize(p['uploadedText'], remove_stopwords=False)) for p in lp['matchedPassages'])
+        lp['similarityPercentage'] = round(min(100.0, (matched_w / total_words_safe) * 100.0), 2)
+        combined_research_matches.append(lp)
+
+    sources_checked_count = research_result.get('sourcesCheckedCount', 0) + (1 if library_corpus else 0)
+    matching_sources_count = len(combined_research_matches) + sum(
+        1 for s in source_stats.values() if s.get('sourceCategory') not in ('research_paper', 'research_library')
+    )
+
+    if overall_similarity >= 15.0 or (matching_sources_count > 0 and exact_match_pct >= 5.0):
+        verification_status = 'MATCH_FOUND'
+    elif matching_sources_count > 0:
+        verification_status = 'PARTIAL_MATCH'
+    elif include_research_papers and sources_checked_count == 0:
+        verification_status = 'UNVERIFIED_SOURCE_UNAVAILABLE'
     else:
-        overall_similarity = 0.0
-        overall_ai = 0.0
+        verification_status = 'NO_MATCH_IN_CHECKED_SOURCES'
 
     originality = max(0.0, 100.0 - overall_similarity)
-    human_pct = max(0.0, 100.0 - overall_ai)
 
     if overall_similarity >= 50.0:
         risk_level = 'HIGH'
@@ -270,13 +604,6 @@ def analyze_document_plagiarism(submitted_text: str) -> dict:
     else:
         risk_level = 'LOW'
 
-    ai_verdict = (
-        'Copied from AI / LLM Output' if overall_ai >= 65.0 else
-        'Likely AI Assisted with Minor Human Editing' if overall_ai >= 35.0 else
-        'Human Written Document'
-    )
-
-    # Format sources list
     sources = []
     for s_data in source_stats.values():
         avg_pct = sum(s_data['scores']) / len(s_data['scores'])
@@ -285,17 +612,39 @@ def analyze_document_plagiarism(submitted_text: str) -> dict:
             'sourceUrl': s_data['sourceUrl'],
             'matchedText': s_data['matchedText'],
             'matchPercentage': round(avg_pct, 2),
-            'matchedPhrasesCount': s_data['matchedPhrasesCount']
+            'matchedPhrasesCount': s_data['matchedPhrasesCount'],
+            'sourceCategory': s_data['sourceCategory'],
+            'searchEngine': s_data['searchEngine']
         })
 
     sources.sort(key=lambda s: s['matchPercentage'], reverse=True)
     elapsed_ms = int((time.time() - start_time) * 1000)
+
+    corpus_lookup = {}
+    for item in (web_corpus + db_corpus + library_corpus):
+        corpus_lookup[item['url']] = item['text']
+
+    ai_analysis = analyze_ai_writing_detailed(
+        submitted_text, matches, overall_ai, human_pct, ai_verdict, ai_status, doc_ai_stats
+    )
+    citation_analysis = check_citations_and_references(submitted_text)
+    heatmap_data = build_heatmap_data(submitted_text, matches)
+    source_comparisons = build_side_by_side_comparisons(matches, sources, corpus_lookup)
 
     return {
         'wordCount': word_count,
         'characterCount': char_count,
         'sentenceCount': sentence_count,
         'similarityPercentage': round(overall_similarity, 2),
+        'exactMatchPercentage': exact_match_pct,
+        'paraphrasedMatchPercentage': paraphrased_match_pct,
+        'researchPaperSimilarity': research_similarity,
+        'webSimilarity': web_similarity,
+        'databaseSimilarity': database_similarity,
+        'matchingSourcesCount': matching_sources_count,
+        'sourcesCheckedCount': sources_checked_count,
+        'fullTextPapersCount': research_result.get('fullTextPapersCount', 0),
+        'verificationStatus': verification_status,
         'originalityPercentage': round(originality, 2),
         'aiProbabilityPercentage': round(overall_ai, 2),
         'humanPercentage': round(human_pct, 2),
@@ -303,6 +652,158 @@ def analyze_document_plagiarism(submitted_text: str) -> dict:
         'riskLevel': risk_level,
         'processingTimeMs': elapsed_ms,
         'sources': sources,
-        'matches': matches
+        'matches': matches,
+        'researchPaperMatches': combined_research_matches,
+        'researchSourceStatuses': research_result.get('researchSourceStatuses', []),
+        'papersCheckedCount': research_result.get('papersCheckedCount', 0) + len(library_corpus),
+        'aiAnalysis': ai_analysis,
+        'citationAnalysis': citation_analysis,
+        'heatmapData': heatmap_data,
+        'sourceComparisons': source_comparisons
     }
+
+
+def analyze_ai_writing_detailed(
+    submitted_text: str,
+    matches: list[dict],
+    overall_ai: float,
+    human_pct: float,
+    ai_verdict: str,
+    ai_status: str = 'COMPLETED',
+    doc_stats: dict | None = None
+) -> dict:
+    """Feature 3: Detailed linguistic AI writing analysis with explicit uncertainty notice."""
+    sentences = [m for m in matches if m.get('text')]
+    stats = doc_stats or _compute_doc_ai_stats(submitted_text, [m['text'] for m in sentences])
+    tokens = tokenize(submitted_text, remove_stopwords=False)
+    lexical_diversity = round((len(set(tokens)) / max(1, len(tokens))) * 100.0, 1)
+
+    flagged_passages = []
+    for m in sentences:
+        if m.get('isAiPattern') or m.get('aiScore', 0) >= 48.0:
+            reasons = m.get('aiReasons') or ['Elevated predictability and uniform syntactic cadence']
+            flagged_passages.append({
+                'sentenceIndex': m['sentenceIndex'],
+                'text': m['text'],
+                'aiScore': m.get('aiScore', 0),
+                'reason': '; '.join(reasons)
+            })
+
+    patterns = [
+        {
+            'metric': 'Sentence Length Burstiness (CV / Std Dev)',
+            'value': f"{round(stats['burstinessCV'], 2)} CV ({round(stats['stdDev'], 1)}w)",
+            'interpretation': 'Low coefficient of variation (< 0.30) indicates uniform cadence typical of LLM outputs.'
+        },
+        {
+            'metric': 'Lexical Diversity (TTR / Guiraud)',
+            'value': f"{lexical_diversity}% ({round(stats['rootTTR'], 1)} root)",
+            'interpretation': 'Measures vocabulary richness and repetition across the manuscript.'
+        },
+        {
+            'metric': 'Discourse & Hedging Signals',
+            'value': f"{stats.get('clicheCount', 0) + stats.get('structuralCount', stats.get('transitionCount', 0))} markers · {stats.get('hedgingCount', 0)} passive/hedge",
+            'interpretation': 'Counts formal transition adverbials, LLM clichés, and passive hedging patterns.'
+        }
+    ]
+
+    is_inconclusive = ai_status == 'INCONCLUSIVE'
+    return {
+        'status': ai_status,
+        'aiProbabilityPercentage': None if is_inconclusive else round(overall_ai, 2),
+        'humanPercentage': None if is_inconclusive else round(human_pct, 2),
+        'verdict': ai_verdict,
+        'uncertaintyNotice': (
+            'Important: AI writing scores are probabilistic estimates of linguistic patterns, NOT definitive proof of AI authorship. '
+            'Non-native academic writing, formal templates, and heavily edited drafts can trigger false positives. '
+            'AI likelihood is evaluated independently from plagiarism similarity.'
+        ),
+        'flaggedPassages': flagged_passages[:25],
+        'patternsDetected': patterns
+    }
+
+
+def build_heatmap_data(submitted_text: str, matches: list[dict], words_per_page: int = 250) -> dict:
+    """Feature 5: Build page-wise similarity breakdown and clickable passage coordinates."""
+    pages_map: dict[int, dict] = {}
+    running_words = 0
+
+    for m in matches:
+        w_count = max(1, len(m['text'].split()))
+        page_num = (running_words // words_per_page) + 1
+        running_words += w_count
+
+        if page_num not in pages_map:
+            pages_map[page_num] = {
+                'pageNumber': page_num,
+                'totalWords': 0,
+                'matchedWords': 0,
+                'verbatimWords': 0,
+                'paraphraseWords': 0,
+                'similarityPercentage': 0.0
+            }
+
+        p = pages_map[page_num]
+        p['totalWords'] += w_count
+        if m.get('matchType') == 'VERBATIM':
+            p['matchedWords'] += w_count
+            p['verbatimWords'] += w_count
+        elif m.get('matchType') == 'PARAPHRASE':
+            p['matchedWords'] += w_count
+            p['paraphraseWords'] += w_count
+
+        m['pageNumber'] = page_num
+
+    pages = []
+    for p_num in sorted(pages_map.keys()):
+        p = pages_map[p_num]
+        p['similarityPercentage'] = round((p['matchedWords'] / max(1, p['totalWords'])) * 100.0, 1)
+        pages.append(p)
+
+    return {
+        'wordsPerPage': words_per_page,
+        'totalPages': max(1, len(pages)),
+        'pages': pages,
+        'legend': [
+            {'category': 'VERBATIM', 'label': 'Exact / Verbatim Match', 'color': 'rose'},
+            {'category': 'PARAPHRASE', 'label': 'Paraphrased / Modified Match', 'color': 'amber'},
+            {'category': 'AI_PATTERN', 'label': 'AI-Like Linguistic Pattern', 'color': 'violet'},
+            {'category': 'ORIGINAL', 'label': 'No Match Found', 'color': 'sage'}
+        ]
+    }
+
+
+def build_side_by_side_comparisons(
+    matches: list[dict],
+    sources: list[dict],
+    corpus_lookup: dict[str, str]
+) -> list[dict]:
+    """Feature 1: Pair each matching source with aligned uploaded passages and source text."""
+    comparisons = []
+    palette = ['#4A6B57', '#B45309', '#BE123C', '#1D4ED8', '#6D28D9', '#0F766E']
+    for idx, src in enumerate(sources):
+        url = src['sourceUrl']
+        linked_matches = [
+            {
+                'sentenceIndex': m['sentenceIndex'],
+                'uploadedText': m['text'],
+                'sourceExcerpt': m.get('matchedSourceExcerpt') or src.get('matchedText', ''),
+                'similarityScore': m['similarityScore'],
+                'matchType': m['matchType']
+            }
+            for m in matches
+            if m.get('sourceUrl') == url and m.get('matchType') != 'ORIGINAL'
+        ]
+        full_source_text = corpus_lookup.get(url) or src.get('matchedText', '')
+        comparisons.append({
+            'sourceIndex': idx,
+            'sourceName': src['sourceName'],
+            'sourceUrl': url,
+            'matchPercentage': src['matchPercentage'],
+            'sourceCategory': src.get('sourceCategory', 'web'),
+            'accentColor': palette[idx % len(palette)],
+            'sourceDocumentText': full_source_text[:8000],
+            'matchedPairs': linked_matches
+        })
+    return comparisons
 

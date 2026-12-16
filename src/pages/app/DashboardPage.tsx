@@ -15,9 +15,11 @@ import {
   Database,
   Trash2,
   Eye,
-  Plus
+  Plus,
+  GraduationCap
 } from 'lucide-react';
 import { ScoreCard } from '../../components/common/ScoreCard';
+import { RevealSection } from '../../components/ui/MotionPrimitives';
 import { useAuth } from '../../context/AuthContext';
 import { dbService } from '../../services/dbStore';
 import { Analysis, DashboardStats, PageRoute } from '../../types';
@@ -51,7 +53,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   };
 
   return (
-    <div className="space-y-6">
+    <RevealSection className="space-y-6">
       {/* Top Welcome & Quick Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-xl border border-slate-200 shadow-xs">
         <div>
@@ -66,7 +68,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         <button
           type="button"
           onClick={() => onNavigate('checker')}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-xs transition-colors shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1E3A5F] hover:bg-[#162C49] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Plagiarism Check</span>
@@ -112,6 +114,49 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           icon={Database}
           variant="neutral"
         />
+      </div>
+
+      {/* Research Paper Plagiarism Detection Section */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-lg bg-[#1E3A5F] text-white flex items-center justify-center shrink-0">
+              <GraduationCap className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Research Paper Plagiarism Detection
+                </h3>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-[#1E3A5F] border border-slate-200 uppercase tracking-wider">
+                  Academic APIs Connected
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                Compare uploaded PDF, DOCX, and TXT manuscripts against peer-reviewed journals and open-access repositories to detect exact copies, paraphrased sentences, and matching DOIs.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                {['OpenAlex', 'Crossref DOI', 'Semantic Scholar', 'Europe PMC', 'arXiv'].map((src) => (
+                  <span
+                    key={src}
+                    className="text-[11px] font-medium px-2.5 py-0.5 rounded-md bg-slate-50 text-slate-700 border border-slate-200"
+                  >
+                    {src}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('checker')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1E3A5F] hover:bg-[#162C49] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors shrink-0 self-start md:self-center cursor-pointer"
+          >
+            <span>Check Research Paper</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Reference Source Status Banner */}
@@ -287,6 +332,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         )}
       </div>
-    </div>
+    </RevealSection>
   );
 };

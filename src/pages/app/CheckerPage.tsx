@@ -40,7 +40,7 @@ import { useAuth } from '../../context/AuthContext';
 import { dbService } from '../../services/dbStore';
 import { analyzePlagiarism } from '../../services/nlpEngine';
 import { CONNECTED_SEARCH_ENGINES } from '../../services/multiSearchEngine';
-import { parseDocument, ParsedDocument } from '../../services/documentParser';
+import { parseDocument, ParsedDocument, formatFileSize } from '../../services/documentParser';
 import { PageRoute } from '../../types';
 
 interface CheckerPageProps {
@@ -104,6 +104,7 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
   const mainFileInputRef = useRef<HTMLInputElement>(null);
 
   // Analysis Progress State
+  const [includeResearchPapers, setIncludeResearchPapers] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [stepMessage, setStepMessage] = useState('Initializing text analysis pipeline...');
@@ -113,7 +114,7 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
   const characterCount = text.length;
   const wordsArray = text.trim() ? text.trim().split(/\s+/) : [];
   const wordCount = wordsArray.length;
-  const maxWords = 10000;
+  const maxWords = 25000;
   const isOverLimit = wordCount > maxWords;
 
   // Handle file selection and parsing
@@ -137,7 +138,20 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
 
     try {
       setIsParsingDoc(true);
-      const parsed = await parseDocument(file);
+      // Try secure Flask backend extraction first (pypdf/python-docx), fall back to browser parser
+      const backendDoc = await dbService.uploadDocumentToBackend(file);
+      let parsed: ParsedDocument;
+      if (backendDoc && backendDoc.text.trim()) {
+        parsed = {
+          text: backendDoc.text,
+          fileName: backendDoc.fileName,
+          fileSizeFormatted: formatFileSize(file.size),
+          fileType: (backendDoc.fileType as ParsedDocument['fileType']) || 'txt',
+          wordCount: backendDoc.wordCount
+        };
+      } else {
+        parsed = await parseDocument(file);
+      }
       setIsParsingDoc(false);
 
       if (!parsed.text || parsed.text.trim().length === 0) {
@@ -221,47 +235,75 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
     try {
       setIsAnalyzing(true);
       setCurrentStep(1);
-      setProgressPercent(10);
+      setStepMessage('Preprocessing document & preparing academic search queries...');
+      setProgressPercent(15);
 
-      // Run NLP analysis with real step callbacks
-      const result = await analyzePlagiarism(text, (step, message, pct) => {
-        setCurrentStep(step);
-        setStepMessage(message);
-        setProgressPercent(pct);
-      });
-
-      // Save to database
       const documentTitle = title.trim() || (uploadedDoc ? uploadedDoc.fileName : `Analysis - ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`);
       let savedAnalysisId: number | undefined;
 
+      // 1. Primary path: Unified 4-Channel Flask Backend (Web + Research Papers + Database + AI)
+      setCurrentStep(2);
+      setStepMessage(
+        includeResearchPapers
+          ? 'Running parallel academic, research library & web queries...'
+          : 'Scanning web corpus, research library & internal repository...'
+      );
+      setProgressPercent(35);
+
+      const stageTimer = setInterval(() => {
+        setCurrentStep((prev) => (prev < 4 ? prev + 1 : prev));
+        setProgressPercent((prev) => (prev < 88 ? prev + 12 : prev));
+      }, 650);
+
+      let backendSaved: Awaited<ReturnType<typeof dbService.runBackendAnalysis>> = null;
       try {
-        const saved = dbService.saveAnalysis({
-          userId: user?.id || 1,
-          title: documentTitle,
-          submittedText: text,
-          wordCount: result.wordCount,
-          characterCount: result.characterCount,
-          sentenceCount: result.sentenceCount,
-          similarityPercentage: result.similarityPercentage,
-          originalityPercentage: result.originalityPercentage,
-          aiProbabilityPercentage: result.aiProbabilityPercentage,
-          humanPercentage: result.humanPercentage,
-          aiVerdict: result.aiVerdict,
-          riskLevel: result.riskLevel,
-          processingTimeMs: result.processingTimeMs,
-          sources: result.sources,
-          matches: result.matches
+        backendSaved = await dbService.runBackendAnalysis(documentTitle, text, includeResearchPapers);
+      } finally {
+        clearInterval(stageTimer);
+      }
+
+      if (backendSaved) {
+        setCurrentStep(5);
+        setStepMessage('Finalizing multi-source similarity breakdown & report...');
+        setProgressPercent(100);
+        savedAnalysisId = backendSaved.id;
+      } else {
+        // 2. Offline / unauthenticated fallback: client-side NLP engine
+        const result = await analyzePlagiarism(text, (step, message, pct) => {
+          setCurrentStep(step);
+          setStepMessage(message);
+          setProgressPercent(pct);
         });
-        savedAnalysisId = saved.id;
-      } catch (saveErr) {
-        console.warn('[CheckerPage] DB save warning:', saveErr);
+
+        try {
+          const saved = dbService.saveAnalysis({
+            userId: user?.id || 1,
+            title: documentTitle,
+            submittedText: text,
+            wordCount: result.wordCount,
+            characterCount: result.characterCount,
+            sentenceCount: result.sentenceCount,
+            similarityPercentage: result.similarityPercentage,
+            originalityPercentage: result.originalityPercentage,
+            aiProbabilityPercentage: result.aiProbabilityPercentage,
+            humanPercentage: result.humanPercentage,
+            aiVerdict: result.aiVerdict,
+            riskLevel: result.riskLevel,
+            processingTimeMs: result.processingTimeMs,
+            sources: result.sources,
+            matches: result.matches
+          });
+          savedAnalysisId = saved.id;
+        } catch (saveErr) {
+          console.warn('[CheckerPage] DB save warning:', saveErr);
+        }
       }
 
       // Transition smoothly to result page
       setTimeout(() => {
         setIsAnalyzing(false);
         onNavigate('result', savedAnalysisId);
-      }, 400);
+      }, 350);
     } catch (err: unknown) {
       setIsAnalyzing(false);
       setError(err instanceof Error ? err.message : 'An error occurred during analysis.');
@@ -645,6 +687,23 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
                 />
               </div>
 
+              {/* Research Paper Detection Toggle */}
+              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeResearchPapers}
+                    onChange={(e) => setIncludeResearchPapers(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span className="font-semibold text-slate-900">Research Paper Plagiarism Detection</span>
+                  <span className="text-slate-500 hidden sm:inline">(OpenAlex, Crossref, Semantic Scholar, Europe PMC)</span>
+                </label>
+                <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                  {includeResearchPapers ? 'Academic APIs Active' : 'Web & DB Only'}
+                </span>
+              </div>
+
               {/* Editor Footer: Counters and Actions */}
               <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
                 {/* Counters */}
@@ -749,7 +808,7 @@ export const CheckerPage: React.FC<CheckerPageProps> = ({ onNavigate }) => {
                 Reference Source Verification Pipeline
               </span>
               <p className="leading-relaxed text-slate-700">
-                Uploaded documents and submitted texts are tokenized, parsed into shingles, and queried against live Wikipedia articles and an open academic literature index. The similarity algorithm uses TF-IDF vector cosine distance and 3/4-gram sequence overlap to identify matching passages.
+                Uploaded documents and submitted texts are checked across 4 channels: published research papers (OpenAlex, Crossref, Semantic Scholar, Europe PMC), web references, your internal document database, and AI-generation patterns. Only verified accessible sources are reported.
               </p>
             </div>
           </div>

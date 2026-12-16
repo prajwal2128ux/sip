@@ -193,23 +193,35 @@ export const DetailedReportPage: React.FC<DetailedReportPageProps> = ({
             </h3>
             
             {/* Primary Scores Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4 bg-slate-50/70 p-3.5 rounded-lg border border-slate-200">
-              <div className="flex items-baseline gap-2">
-                <span className="text-xs font-semibold text-rose-800">Similarity:</span>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4 bg-slate-50/70 p-3.5 rounded-lg border border-slate-200">
+              <div>
+                <span className="text-[11px] font-semibold text-rose-800 block">Overall Similarity</span>
                 <span className="text-xl font-extrabold text-blue-900">
-                  {analysis.similarityPercentage} %
+                  {analysis.similarityPercentage}%
                 </span>
               </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-xs font-semibold text-purple-800">Copied from AI:</span>
+              <div>
+                <span className="text-[11px] font-semibold text-indigo-800 block">Research Papers</span>
+                <span className="text-xl font-extrabold text-indigo-900">
+                  {analysis.researchPaperSimilarity ?? 0}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] font-semibold text-blue-800 block">Web Content</span>
+                <span className="text-xl font-extrabold text-blue-900">
+                  {analysis.webSimilarity ?? 0}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] font-semibold text-amber-800 block">Existing Database</span>
+                <span className="text-xl font-extrabold text-amber-900">
+                  {analysis.databaseSimilarity ?? 0}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] font-semibold text-purple-800 block">Copied from AI</span>
                 <span className="text-xl font-extrabold text-purple-900">
-                  {analysis.aiProbabilityPercentage ?? 0} %
-                </span>
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-xs font-semibold text-emerald-800">Human Content:</span>
-                <span className="text-xl font-extrabold text-emerald-900">
-                  {analysis.humanPercentage ?? Math.max(0, 100 - (analysis.aiProbabilityPercentage ?? 0))} %
+                  {analysis.aiProbabilityPercentage ?? 0}%
                 </span>
               </div>
             </div>
@@ -375,6 +387,53 @@ export const DetailedReportPage: React.FC<DetailedReportPageProps> = ({
             {report.summaryText}
           </div>
         </div>
+
+        {/* Research Paper Matches Section */}
+        {analysis.researchPaperMatches && analysis.researchPaperMatches.length > 0 && (
+          <div className="mb-8">
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-3">
+              Research Paper Matches ({analysis.researchPaperMatches.length})
+            </h3>
+            <div className="space-y-3">
+              {analysis.researchPaperMatches.map((paper, idx) => (
+                <div key={`${paper.doi || paper.title}-${idx}`} className="border border-indigo-200 rounded-xl p-4 bg-indigo-50/20 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 mr-2">
+                        {paper.provider}
+                      </span>
+                      {paper.publicationYear && <span className="text-slate-600">{paper.publicationYear}</span>}
+                      {paper.venue && <span className="text-slate-600 italic"> · {paper.venue}</span>}
+                      <h4 className="text-sm font-bold text-slate-900 mt-1">{paper.title}</h4>
+                      <p className="text-slate-700 mt-0.5">Authors: {paper.authors.join(', ')}</p>
+                      <div className="flex flex-wrap items-center gap-3 mt-1">
+                        {paper.doi && <span className="font-mono text-[11px] text-slate-700">DOI: {paper.doi}</span>}
+                        {paper.sourceUrl && (
+                          <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+                            {paper.sourceUrl}
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <span className="font-bold text-indigo-800 bg-white border border-indigo-200 px-2.5 py-1 rounded">
+                      {paper.similarityPercentage}% Similarity
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2 pt-2 border-t border-indigo-100">
+                    <div className="bg-white p-2 rounded border border-slate-200">
+                      <span className="text-[10px] font-bold uppercase text-rose-700 block mb-0.5">Matched Text</span>
+                      <p className="text-slate-800">"{paper.matchedText}"</p>
+                    </div>
+                    <div className="bg-white p-2 rounded border border-slate-200">
+                      <span className="text-[10px] font-bold uppercase text-indigo-700 block mb-0.5">Original Paper Passage</span>
+                      <p className="text-slate-700">"{paper.originalText}"</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Identified Reference Sources Table */}
         <div className="mb-8">

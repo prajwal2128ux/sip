@@ -135,6 +135,21 @@ def save_and_validate_upload(file_storage, upload_folder: str, max_size_bytes: i
     return destination_path, storage_filename, file_size
 
 
+def clean_extracted_academic_text(raw_text: str) -> str:
+    """Normalize PDF/DOCX extracted text: fix hyphenated line breaks and preserve paragraph boundaries."""
+    import re
+    if not raw_text:
+        return ""
+    text = raw_text.replace('\r\n', '\n').replace('\r', '\n')
+    # Rejoin words split across lines with hyphens (e.g. "algo-\nrithm" -> "algorithm")
+    text = re.sub(r'(\w)-\s*\n\s*(\w)', r'\1\2', text)
+    # Collapse single line breaks inside paragraphs into spaces, keep double newlines as paragraph breaks
+    text = re.sub(r'\n{2,}', '\n\n', text)
+    text = re.sub(r'(?<!\n)\n(?!\n)', ' ', text)
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+    return text.strip()
+
+
 def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
     """
     Extract readable academic text safely with strict resource bounds.
@@ -157,7 +172,7 @@ def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
                 extracted_pages.append(page_text)
                 if sum(len(p) for p in extracted_pages) > max_chars:
                     break
-            text = "\n".join(extracted_pages)
+            text = "\n\n".join(extracted_pages)
         except Exception as e:
             raise FileValidationError(f"Could not parse PDF text safely: {str(e)}")
 
@@ -171,7 +186,7 @@ def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
                     for cell in row.cells:
                         if cell.text.strip():
                             paragraphs.append(cell.text)
-            text = "\n".join(paragraphs)
+            text = "\n\n".join(paragraphs)
         except Exception as e:
             raise FileValidationError(f"Could not parse Word document: {str(e)}")
 
@@ -186,7 +201,7 @@ def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
         except Exception as e:
             raise FileValidationError(f"Could not read text file: {str(e)}")
 
-    cleaned = text.strip()
+    cleaned = clean_extracted_academic_text(text)
     if not cleaned or len(cleaned) < 10:
         raise FileValidationError("Document contains no extractable text. Scanned image-only documents must undergo OCR.")
 
