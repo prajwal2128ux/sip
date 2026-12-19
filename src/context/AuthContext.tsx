@@ -25,6 +25,24 @@ interface AuthContextType {
   verifyRegistrationOtp: (tempToken: string, otp: string) => Promise<void>;
 }
 
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '';
+
+async function postAuthJson(path: string, body: unknown) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Backend API is not connected to this deployment. Set VITE_API_BASE_URL to your Flask server URL.'
+    );
+  }
+  const data = await res.json();
+  return { res, data };
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -92,34 +110,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const forgotPassword = async (email: string): Promise<ForgotPasswordChallenge> => {
-    const res = await fetch('/api/v1/auth/forgot-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    const data = await res.json();
+    const { res, data } = await postAuthJson('/api/v1/auth/forgot-password', { email });
     if (!res.ok) throw new Error(data.error || 'Failed to initiate password reset.');
     return data;
   };
 
   const resetPasswordVerifyOtp = async (tempToken: string, otp: string): Promise<{ resetToken: string }> => {
-    const res = await fetch('/api/v1/auth/reset-password/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tempToken, otp })
-    });
-    const data = await res.json();
+    const { res, data } = await postAuthJson('/api/v1/auth/reset-password/verify', { tempToken, otp });
     if (!res.ok) throw new Error(data.error || 'Invalid or expired code.');
     return data;
   };
 
   const resetPassword = async (resetToken: string, newPassword: string, confirmPassword: string): Promise<void> => {
-    const res = await fetch('/api/v1/auth/reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ resetToken, newPassword, confirmPassword })
+    const { res, data } = await postAuthJson('/api/v1/auth/reset-password', {
+      resetToken,
+      newPassword,
+      confirmPassword
     });
-    const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Password reset failed.');
   };
 
@@ -130,23 +137,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     role = 'Student',
     institution = 'Academic Institution'
   ): Promise<RegisterOtpChallenge> => {
-    const res = await fetch('/api/v1/auth/register/initiate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password, role, institution })
+    const { res, data } = await postAuthJson('/api/v1/auth/register/initiate', {
+      name,
+      email,
+      password,
+      role,
+      institution
     });
-    const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Registration failed.');
     return data;
   };
 
   const verifyRegistrationOtp = async (tempToken: string, otp: string): Promise<void> => {
-    const res = await fetch('/api/v1/auth/register/verify-otp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tempToken, otp })
-    });
-    const data = await res.json();
+    const { res, data } = await postAuthJson('/api/v1/auth/register/verify-otp', { tempToken, otp });
     if (!res.ok) throw new Error(data.error || 'OTP verification failed.');
   };
 

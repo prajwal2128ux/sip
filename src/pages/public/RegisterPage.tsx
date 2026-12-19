@@ -136,6 +136,10 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tempToken })
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Backend API is not connected to this deployment. Set VITE_API_BASE_URL to your Flask server URL.');
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not resend code.');
       if (data.tempToken) setTempToken(data.tempToken);
