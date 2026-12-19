@@ -12,6 +12,8 @@ import {
 } from '../types';
 import { getStoredAuthToken } from './dbStore';
 
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '';
+
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredAuthToken();
   const headers = new Headers(options.headers || {});
@@ -22,7 +24,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
     credentials: 'include'

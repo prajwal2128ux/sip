@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: plagicheck-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -b 0.0.0.0:$PORT "backend.app:create_app()"
+    healthCheckPath: /api/health
+    envVars:
+      - key: FLASK_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://sip-opal.vercel.app,https://sip-prajwalnayak120-7832s-projects.vercel.app
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_DEFAULT_SENDER
+        sync: false
