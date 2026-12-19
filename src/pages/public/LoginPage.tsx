@@ -10,7 +10,6 @@ import {
   Mail,
   ArrowRight,
   ArrowLeft,
-  UserCheck,
   AlertCircle,
   KeyRound,
   RefreshCw,
@@ -134,37 +133,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
       setError(err instanceof Error ? err.message : 'Could not resend code. Please try again.');
     } finally {
       setResending(false);
-    }
-  };
-
-  // Quick Demo Logins
-  const handleDemoLogin = async (type: 'faculty' | 'student') => {
-    setError(null);
-    setInfoMsg(null);
-    const demoEmail = type === 'faculty' ? 'alex.morgan@university.edu' : 'elena.student@university.edu';
-    const demoPass = 'plagicheck123';
-
-    setEmail(demoEmail);
-    setPassword(demoPass);
-
-    try {
-      setLoading(true);
-      const result = await requestLogin(demoEmail, demoPass);
-
-      if ('requiresOtp' in result && result.requiresOtp) {
-        setTempToken(result.tempToken);
-        setMaskedEmail(result.maskedEmail);
-        setDevOtp(null);
-        setStep('otp');
-        setCountdown(30);
-        setInfoMsg('OTP sent successfully to your email.');
-      } else {
-        onNavigate('dashboard');
-      }
-    } catch {
-      setError('Demo login failed. Please try again.');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -335,33 +303,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
                 </button>
               </div>
             </form>
-          )}
-
-          {/* Quick Demo Logins for Testing */}
-          {step === 'credentials' && (
-            <div className="mt-6 pt-6 border-t border-slate-100">
-              <span className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-2 text-center">
-                Quick Demo Accounts (Evaluation)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDemoLogin('faculty')}
-                  className="p-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-lg border border-slate-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Dr. Morgan (Faculty)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDemoLogin('student')}
-                  className="p-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-lg border border-slate-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Elena (Student)</span>
-                </button>
-              </div>
-            </div>
           )}
 
           {/* Register Prompt */}
