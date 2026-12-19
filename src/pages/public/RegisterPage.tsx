@@ -87,8 +87,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
         setCountdown(30);
         setInfoMsg('OTP sent successfully to your email.');
       } else {
-        setInfoMsg('Account registered successfully! Redirecting to sign in...');
-        setTimeout(() => onNavigate('login'), 1000);
+        setInfoMsg('Account created! Opening your dashboard...');
+        setTimeout(() => onNavigate('dashboard'), 600);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Registration failed.');

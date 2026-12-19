@@ -39,9 +39,11 @@ class Config:
     DB_PORT = os.getenv('DB_PORT', '3306')
     DB_NAME = os.getenv('DB_NAME', 'plagicheck_db')
     
-    # Custom DATABASE_URL takes highest priority if provided
+    # Custom DATABASE_URL takes highest priority if provided (normalize Render postgres:// URI)
     custom_db_url = os.getenv('DATABASE_URL')
     if custom_db_url:
+        if custom_db_url.startswith('postgres://'):
+            custom_db_url = 'postgresql://' + custom_db_url[len('postgres://'):]
         SQLALCHEMY_DATABASE_URI = custom_db_url
     elif DB_PASSWORD:
         SQLALCHEMY_DATABASE_URI = (

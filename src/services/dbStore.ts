@@ -635,6 +635,14 @@ class DatabaseService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, password })
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          response.status >= 500
+            ? 'Server is waking up. Please wait 15–30 seconds and try again.'
+            : `Unexpected server response (${response.status}). Please try again.`
+        );
+      }
       const data = await response.json();
       if (response.ok && data.success) {
         if (data.requiresOtp) {
@@ -650,15 +658,20 @@ class DatabaseService {
           if (data.tokens?.accessToken) {
             setStoredAuthToken(data.tokens.accessToken);
           }
-          this.setCurrentUser(data.user);
-          return data.user;
+          const verifiedUser: User = {
+            ...data.user,
+            id: String(data.user.id),
+          };
+          this.setCurrentUser(verifiedUser);
+          return verifiedUser;
         }
       } else if (!response.ok && data.error) {
         throw new Error(data.error);
       }
+      throw new Error('Unable to sign in. Please try again.');
     } catch (apiErr: any) {
-      if (apiErr.message && !apiErr.message.includes('fetch') && !apiErr.message.includes('network') && !apiErr.message.includes('Failed to fetch')) {
-        // Specific authentication rejection from backend
+      if (apiErr?.message && !apiErr.message.includes('fetch') && !apiErr.message.includes('network') && !apiErr.message.includes('Failed to fetch')) {
+        // Specific authentication or server error from backend
         throw apiErr;
       }
       console.warn('[PlagiCheck] Backend API offline. Operating in client-side secure sandbox mode.');
