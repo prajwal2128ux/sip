@@ -4,7 +4,7 @@
  */
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { dbService, setStoredAuthToken } from '../services/dbStore';
+import { dbService, parseJsonResponse, setStoredAuthToken } from '../services/dbStore';
 import { LoginOtpChallenge, User, RegisterOtpChallenge, ForgotPasswordChallenge } from '../types';
 
 interface AuthContextType {
@@ -33,15 +33,7 @@ async function postAuthJson(path: string, body: unknown) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error(
-      res.status >= 500
-        ? 'Server is waking up. Please wait 15–30 seconds and try again.'
-        : 'Backend API is not connected to this deployment. Set VITE_API_BASE_URL to your Flask server URL.'
-    );
-  }
-  const data = await res.json();
+  const data = await parseJsonResponse(res);
   return { res, data };
 }
 

@@ -10,7 +10,7 @@ import {
   IntegrityCertificate,
   ResearchPaperItem
 } from '../types';
-import { getStoredAuthToken } from './dbStore';
+import { getStoredAuthToken, parseJsonResponse } from './dbStore';
 
 const API_BASE = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '';
 
@@ -30,7 +30,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     credentials: 'include'
   });
 
-  const data = await res.json().catch(() => ({}));
+  const data = await parseJsonResponse(res);
   if (!res.ok || data.success === false) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }

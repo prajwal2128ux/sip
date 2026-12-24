@@ -140,6 +140,17 @@ def create_app(config_class=Config):
             'error': 'An internal processing error occurred. The incident has been recorded.'
         }), 500
 
+    @app.errorhandler(Exception)
+    def unhandled_exception_handler(e):
+        from werkzeug.exceptions import HTTPException
+        if isinstance(e, HTTPException):
+            return jsonify({'success': False, 'error': e.description or e.name}), e.code
+        audit_suspicious_activity('UNHANDLED_EXCEPTION', {'error': type(e).__name__, 'path': request.path})
+        return jsonify({
+            'success': False,
+            'error': 'An unexpected server error occurred. Please try again.'
+        }), 500
+
     # 7. Health Check Endpoint
     @app.route('/api/health', methods=['GET'])
     def health_check():

@@ -38,7 +38,7 @@ export function setStoredAuthToken(token: string | null): void {
   }
 }
 
-async function parseJsonResponse(response: Response): Promise<any> {
+export async function parseJsonResponse(response: Response): Promise<any> {
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     throw new Error(
@@ -48,6 +48,13 @@ async function parseJsonResponse(response: Response): Promise<any> {
     );
   }
   const text = await response.text();
+  if (!text || !text.trim()) {
+    throw new Error(
+      response.status >= 500
+        ? 'Server returned an empty response while waking up. Please try again in a few seconds.'
+        : `Server returned an empty response (${response.status}). Please try again.`
+    );
+  }
   try {
     return JSON.parse(text);
   } catch {

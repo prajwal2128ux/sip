@@ -21,6 +21,7 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { parseJsonResponse } from '../../services/dbStore';
 import { PageRoute } from '../../types';
 
 interface AccountSecurityPageProps {
@@ -79,7 +80,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
       setSessionsError(null);
       const res = await fetch('/api/v1/auth/sessions', { headers: authHeaders });
       if (!res.ok) throw new Error('Failed to load sessions.');
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       setSessions(data.sessions || []);
     } catch (err: unknown) {
       setSessionsError(err instanceof Error ? err.message : 'Failed to load sessions.');
@@ -95,7 +96,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
       try {
         const res = await fetch('/api/v1/auth/recovery-codes/status', { headers: authHeaders });
         if (res.ok) {
-          const data = await res.json();
+          const data = await parseJsonResponse(res);
           setHasExistingCodes(data.has_codes || false);
         }
       } catch {
@@ -117,7 +118,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
         headers: authHeaders,
         body: JSON.stringify({ email: newRecoveryEmail })
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data.error || 'Failed to add recovery email.');
       setRecoveryEmailToken(data.tempToken || null);
       setRecoveryEmailStep('otp');
@@ -140,7 +141,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
         headers: authHeaders,
         body: JSON.stringify({ tempToken: recoveryEmailToken, otp: recoveryEmailOtp })
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data.error || 'Verification failed.');
       setRecoveryEmail({ email: newRecoveryEmail, is_verified: true });
       setRecoveryEmailSuccess('Recovery email verified successfully!');
@@ -164,7 +165,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
         method: 'POST',
         headers: authHeaders
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data.error || 'Failed to generate recovery codes.');
       setRecoveryCodes(data.codes || []);
       setHasExistingCodes(true);
@@ -197,7 +198,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
         headers: authHeaders
       });
       if (!res.ok) {
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         throw new Error(data.error || 'Failed to sign out all devices.');
       }
       setSessions([]);
@@ -220,7 +221,7 @@ export const AccountSecurityPage: React.FC<AccountSecurityPageProps> = ({ onNavi
         headers: authHeaders,
         body: JSON.stringify({ reason: recoveryReason, account_email: user?.email })
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) throw new Error(data.error || 'Failed to submit request.');
       setRecoveryRequestId(data.request_id || data.requestId || 'SUBMITTED');
       setShowRecoveryRequestForm(false);
