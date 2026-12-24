@@ -38,6 +38,23 @@ export function setStoredAuthToken(token: string | null): void {
   }
 }
 
+async function parseJsonResponse(response: Response): Promise<any> {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      response.status >= 500
+        ? 'Server is temporarily unavailable or waking up. Please wait 15–30 seconds and try again.'
+        : `Unexpected server response (${response.status}). Please try again.`
+    );
+  }
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Received an invalid response from the server. Please try again.');
+  }
+}
+
 // Client-side fallback hash function (Production uses Argon2id on Flask Backend)
 export async function hashPassword(plainText: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -581,7 +598,7 @@ class DatabaseService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password, role, institution })
       });
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (response.ok && data.success && data.user) {
         if (data.tokens?.accessToken) {
           setStoredAuthToken(data.tokens.accessToken);
@@ -635,15 +652,7 @@ class DatabaseService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, password })
       });
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error(
-          response.status >= 500
-            ? 'Server is waking up. Please wait 15–30 seconds and try again.'
-            : `Unexpected server response (${response.status}). Please try again.`
-        );
-      }
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (response.ok && data.success) {
         if (data.requiresOtp) {
           return {
@@ -718,7 +727,7 @@ class DatabaseService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tempToken, otp: cleanOtp })
       });
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (response.ok && data.success && data.user) {
         if (data.tokens?.accessToken) {
           setStoredAuthToken(data.tokens.accessToken);
@@ -758,7 +767,7 @@ class DatabaseService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tempToken })
       });
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (response.ok && data.success) {
         return {
           success: true,
@@ -1175,7 +1184,7 @@ class DatabaseService {
         credentials: 'include',
         body: formData
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (res.ok && data.success && data.text) {
         return {
           text: data.text,
@@ -1197,7 +1206,7 @@ class DatabaseService {
         credentials: 'include'
       });
       if (!res.ok) return null;
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       const newToken = data?.tokens?.accessToken;
       if (newToken) {
         setStoredAuthToken(newToken);
@@ -1243,7 +1252,7 @@ class DatabaseService {
         throw new Error('Your session has expired. Please sign out and sign in again to run plagiarism detection.');
       }
 
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok) {
         throw new Error(data.error || 'Backend analysis failed.');
       }
