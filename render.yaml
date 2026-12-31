@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -b 0.0.0.0:$PORT "backend.app:create_app()"
+    startCommand: gunicorn -b 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120 "backend.app:create_app()"
     healthCheckPath: /api/health
     envVars:
       - key: FLASK_ENV
@@ -13,7 +13,7 @@ services:
         generateValue: true
       - key: JWT_SECRET_KEY
         generateValue: true
-      - key: CORS_ORIGINS
+      - key: CORS_ALLOWED_ORIGINS
         value: https://sip-opal.vercel.app,https://sip-prajwalnayak120-7832s-projects.vercel.app
       - key: RESEND_API_KEY
         sync: false
