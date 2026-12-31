@@ -934,7 +934,8 @@ export function exportAnalysisPdfDirect(analysis: Analysis, user?: User | null):
   generateAndDownloadPdf(report, user);
 }
 
-export function exportIntegrityCertificatePdf(cert: IntegrityCertificate): void {
+export async function exportIntegrityCertificatePdf(cert: IntegrityCertificate): Promise<void> {
+  const { generateCertificateQrDataUrl } = await import('../components/common/CertificateQrCode');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const w = doc.internal.pageSize.getWidth();
   const h = doc.internal.pageSize.getHeight();
@@ -974,7 +975,7 @@ export function exportIntegrityCertificatePdf(cert: IntegrityCertificate): void 
   doc.text(`Submitted by: ${cert.ownerName} (${cert.ownerEmail})`, w / 2, 88, { align: 'center' });
 
   // Score summary boxes
-  const boxY = 102;
+  const boxY = 94;
   const boxes = [
     { label: 'Observed Similarity', val: `${cert.similarityPercentage}%` },
     { label: 'Unmatched Text', val: `${cert.originalityPercentage}%` },
@@ -998,16 +999,35 @@ export function exportIntegrityCertificatePdf(cert: IntegrityCertificate): void 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(24, 32, 27);
-  doc.text(`Certificate Code: ${cert.certificateCode}   |   Issued: ${new Date(cert.issuedAt).toUTCString()}`, w / 2, 144, { align: 'center' });
+  doc.text(`Certificate Code: ${cert.certificateCode}   |   Issued: ${new Date(cert.issuedAt).toUTCString()}`, w / 2, 132, { align: 'center' });
 
-  // Explicit Scope & Limitations Disclaimer
+  // Full-width centered Scope & Limitations Disclaimer (original format)
   doc.setFillColor(235, 241, 236);
-  doc.roundedRect(26, 154, w - 52, 28, 2, 2, 'F');
+  doc.roundedRect(26, 139, w - 52, 21, 2, 2, 'F');
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.setTextColor(56, 83, 67);
   const discLines = doc.splitTextToSize(cert.scopeDisclaimer, w - 64);
-  doc.text(discLines, w / 2, 162, { align: 'center' });
+  doc.text(discLines, w / 2, 146, { align: 'center' });
+
+  // Unique verification QR code centered at bottom middle
+  try {
+    const qrDataUrl = await generateCertificateQrDataUrl(cert.certificateCode);
+    const qrBoxSize = 24;
+    const qrImgSize = 20;
+    const qrX = (w - qrBoxSize) / 2;
+    const qrY = 163;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(207, 224, 210);
+    doc.roundedRect(qrX, qrY, qrBoxSize, qrBoxSize, 2, 2, 'FD');
+    doc.addImage(qrDataUrl, 'PNG', (w - qrImgSize) / 2, qrY + 2, qrImgSize, qrImgSize);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(56, 83, 67);
+    doc.text('SCAN TO VERIFY', w / 2, qrY + qrBoxSize + 3.8, { align: 'center' });
+  } catch {
+    // Keep certificate download working even if QR image fails to generate
+  }
 
   doc.save(`${cert.certificateCode}_Integrity_Certificate.pdf`);
 }

@@ -122,10 +122,91 @@ def compute_jaccard_similarity(set1: set, set2: set) -> float:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split text into individual sentences reliably."""
-    raw = re.split(r'(?<=[.!?])\s+', text.strip())
-    sentences = [s.strip() for s in raw if s.strip()]
-    return sentences if sentences else [text.strip()]
+    """Split text into individual sentences reliably (abbreviation-aware)."""
+    from backend.services.research_paper_service import _split_sentences
+    sentences = _split_sentences(text)
+    return sentences if sentences else ([text.strip()] if text.strip() else [])
+
+
+_WEB_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _fetch_wikipedia_web_sources(submitted_text: str, timeout: int = 2) -> list[dict]:
+    """Query Wikipedia search + summary/extract API for distinctive sentences (cached & bounded)."""
+    import json
+    import urllib.parse
+    import urllib.request
+    from flask import has_app_context, current_app
+
+    if has_app_context() and current_app.config.get('TESTING', False):
+        return []
+
+    sentences = [s for s in split_sentences(submitted_text) if len(tokenize(s, remove_stopwords=True)) >= 7]
+    if not sentences:
+        return []
+
+    # Pick up to 2 longest distinctive sentences deterministically
+    queries = sorted(sentences, key=lambda s: (-len(s), s))[:2]
+    results: dict[str, dict] = {}
+    now = time.time()
+
+    for q in queries:
+        q_words = ' '.join(tokenize(q, remove_stopwords=True)[:10])
+        if not q_words:
+            continue
+        cached = _WEB_CACHE.get(q_words)
+        if cached and (now - cached[0]) < 900:
+            for item in cached[1]:
+                results[item['url']] = item
+            continue
+
+        fetched: list[dict] = []
+        try:
+            search_url = (
+                "https://en.wikipedia.org/w/api.php?"
+                + urllib.parse.urlencode({
+                    'action': 'query',
+                    'list': 'search',
+                    'srsearch': q_words,
+                    'srlimit': 2,
+                    'format': 'json',
+                    'utf8': 1,
+                })
+            )
+            req = urllib.request.Request(search_url, headers={'User-Agent': 'PlagiCheck/2.0 (academic-integrity)'})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='ignore'))
+            titles = [hit['title'] for hit in data.get('query', {}).get('search', []) if hit.get('title')][:2]
+            if titles:
+                ext_url = (
+                    "https://en.wikipedia.org/w/api.php?"
+                    + urllib.parse.urlencode({
+                        'action': 'query',
+                        'prop': 'extracts',
+                        'explaintext': 1,
+                        'exintro': 0,
+                        'exchars': 6000,
+                        'titles': '|'.join(titles),
+                        'format': 'json',
+                        'utf8': 1,
+                    })
+                )
+                req2 = urllib.request.Request(ext_url, headers={'User-Agent': 'PlagiCheck/2.0 (academic-integrity)'})
+                with urllib.request.urlopen(req2, timeout=timeout) as resp2:
+                    ext_data = json.loads(resp2.read().decode('utf-8', errors='ignore'))
+                for page in ext_data.get('query', {}).get('pages', {}).values():
+                    title = page.get('title')
+                    extract = (page.get('extract') or '').strip()
+                    if title and len(extract) >= 80:
+                        url = f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+                        entry = {'name': f"Wikipedia: {title}", 'url': url, 'text': extract, 'category': 'web'}
+                        fetched.append(entry)
+                        results[url] = entry
+        except Exception:
+            pass
+        _WEB_CACHE[q_words] = (now, fetched)
+
+    return sorted(results.values(), key=lambda x: x['url'])
 
 
 AI_FORMAL_TRANSITIONS = [
@@ -297,10 +378,14 @@ def _best_corpus_match(sentence: str, corpus_docs: list[dict]) -> tuple[float, d
     sent_words = tokenize(sentence, remove_stopwords=False)
     if len(sent_tokens) < 5:
         return 0.0, None, ""
-    sent_ngrams_3 = get_ngrams(sent_words, 3)
-    sent_ngrams_2 = get_ngrams(sent_words, 2)
+    sent_token_set = set(sent_tokens)
+    sent_stems_list = [_stem_token(w) for w in sent_tokens]
+    sent_stems = set(sent_stems_list)
     sent_norm = normalize_text(sentence)
-    sent_stems = {_stem_token(w) for w in sent_tokens}
+    sent_ngrams_3 = None
+    sent_ngrams_2 = None
+    sent_char4 = None
+    min_shared_stems = max(2, int(len(sent_stems) * 0.22))
 
     best_score = 0.0
     best_source = None
@@ -314,35 +399,76 @@ def _best_corpus_match(sentence: str, corpus_docs: list[dict]) -> tuple[float, d
         if ref_norm is None:
             ref_norm = normalize_text(ref_text)
             ref['_norm'] = ref_norm
-        if len(sent_norm) >= 25 and sent_norm in ref_norm:
-            return 95.0, ref, ref_text[:200] + ("..." if len(ref_text) > 200 else "")
+
+        # O(1)-style C substring search with word-boundary check (replaces slow regex scan)
+        if len(sent_norm) >= 25:
+            hit = ref_norm.find(sent_norm)
+            if hit != -1:
+                end = hit + len(sent_norm)
+                if (hit == 0 or ref_norm[hit - 1] == ' ') and (end == len(ref_norm) or ref_norm[end] == ' '):
+                    return 95.0, ref, ref_text[:200] + ("..." if len(ref_text) > 200 else "")
 
         prepped_sents = ref.get('_prepped_sents')
         if prepped_sents is None:
             prepped_sents = []
-            for ref_sent in split_sentences(ref_text):
+            doc_stems: set[str] = set()
+            raw_ref_sents = split_sentences(ref_text)[:200]
+            candidate_units = list(raw_ref_sents) + [
+                f"{raw_ref_sents[i]} {raw_ref_sents[i + 1]}"
+                for i in range(len(raw_ref_sents) - 1)
+            ]
+            for ref_sent in candidate_units:
                 ref_tokens = tokenize(ref_sent, remove_stopwords=True)
                 if len(ref_tokens) < 4:
                     continue
-                ref_words_all = tokenize(ref_sent, remove_stopwords=False)
+                ref_stems_list = [_stem_token(w) for w in ref_tokens]
+                ref_stem_set = set(ref_stems_list)
+                doc_stems.update(ref_stem_set)
                 prepped_sents.append((
                     ref_sent,
                     ref_tokens,
                     set(ref_tokens),
-                    {_stem_token(w) for w in ref_tokens},
-                    get_ngrams(ref_words_all, 2),
-                    get_ngrams(ref_words_all, 3)
+                    ref_stems_list,
+                    ref_stem_set,
                 ))
             ref['_prepped_sents'] = prepped_sents
+            ref['_doc_stems'] = doc_stems
 
-        sent_token_set = set(sent_tokens)
-        for ref_sent, ref_tokens, ref_token_set, ref_stem_set, ref_ngrams_2, ref_ngrams_3 in prepped_sents:
-            cos_sim = compute_cosine_similarity(sent_tokens, ref_tokens)
-            j2 = compute_jaccard_similarity(sent_ngrams_2, ref_ngrams_2)
-            j3 = compute_jaccard_similarity(sent_ngrams_3, ref_ngrams_3)
+        # Skip entire document if too few content stems overlap
+        if len(sent_stems & ref['_doc_stems']) < min_shared_stems:
+            continue
+
+        for ref_sent, ref_tokens, ref_token_set, ref_stems_list, ref_stem_set in prepped_sents:
+            # Fast mathematical lower-bound filter: below 22% stem overlap cannot hit paraphrase threshold
+            shared_stems = len(sent_stems & ref_stem_set)
+            if shared_stems < min_shared_stems:
+                continue
+            stem_containment = shared_stems / len(sent_stems)
             containment = len(sent_token_set & ref_token_set) / len(sent_token_set)
-            stem_containment = len(sent_stems & ref_stem_set) / len(sent_stems)
-            sim_pct = (cos_sim * 0.35 + max(containment, stem_containment * 0.92) * 0.35 + j2 * 0.15 + j3 * 0.15) * 100.0
+            if max(containment, stem_containment * 0.92) < 0.25:
+                continue
+
+            cos_sim = max(
+                compute_cosine_similarity(sent_tokens, ref_tokens),
+                compute_cosine_similarity(sent_stems_list, ref_stems_list) * 0.95
+            )
+            if sent_ngrams_2 is None:
+                sent_ngrams_2 = get_ngrams(sent_words, 2)
+                sent_ngrams_3 = get_ngrams(sent_words, 3)
+                sent_char4 = {sent_norm[i:i + 4] for i in range(max(0, len(sent_norm) - 3))} if len(sent_norm) >= 4 else set()
+            ref_words_all = tokenize(ref_sent, remove_stopwords=False)
+            ref_s_norm = normalize_text(ref_sent)
+            ref_char4 = {ref_s_norm[i:i + 4] for i in range(max(0, len(ref_s_norm) - 3))} if len(ref_s_norm) >= 4 else set()
+            j2 = compute_jaccard_similarity(sent_ngrams_2, get_ngrams(ref_words_all, 2))
+            j3 = compute_jaccard_similarity(sent_ngrams_3, get_ngrams(ref_words_all, 3))
+            c4 = compute_jaccard_similarity(sent_char4, ref_char4)
+            sim_pct = (
+                cos_sim * 0.30
+                + max(containment, stem_containment * 0.92) * 0.32
+                + c4 * 0.16
+                + j2 * 0.12
+                + j3 * 0.10
+            ) * 100.0
             if sim_pct > best_score:
                 best_score = sim_pct
                 best_source = ref
@@ -365,10 +491,12 @@ def analyze_document_plagiarism(
     4. AI-generated content detection
     """
     from backend.services.ai_detector import analyze_document_ai
-    from backend.services.research_paper_service import detect_research_paper_plagiarism
+    from backend.services.research_paper_service import detect_research_paper_plagiarism, _strip_bibliography_section
     from backend.services.citation_checker import check_citations_and_references
 
     start_time = time.time()
+    body_text = _strip_bibliography_section(submitted_text)
+    body_cutoff = len(body_text)
     sentences = split_sentences(submitted_text)
     all_tokens = tokenize(submitted_text, remove_stopwords=False)
 
@@ -376,18 +504,26 @@ def analyze_document_plagiarism(
     char_count = len(submitted_text)
     sentence_count = len(sentences)
 
-    # Channel 2: Research paper plagiarism detection
-    research_result = (
-        detect_research_paper_plagiarism(submitted_text)
-        if include_research_papers
-        else {
+    # Run Channel 2 (academic paper APIs) and live Wikipedia lookup in parallel
+    from concurrent.futures import ThreadPoolExecutor
+    if include_research_papers:
+        _exec = ThreadPoolExecutor(max_workers=2)
+        try:
+            _f_res = _exec.submit(detect_research_paper_plagiarism, submitted_text)
+            _f_wiki = _exec.submit(_fetch_wikipedia_web_sources, body_text)
+            research_result = _f_res.result()
+            live_web = _f_wiki.result()
+        finally:
+            _exec.shutdown(wait=False, cancel_futures=True)
+    else:
+        research_result = {
             'researchPaperSimilarity': 0.0,
             'researchPaperMatches': [],
             'researchSourceStatuses': [],
             'papersCheckedCount': 0,
             'sentenceMatches': {}
         }
-    )
+        live_web = []
     research_sent_matches = research_result.get('sentenceMatches', {})
 
     db_corpus = [
@@ -416,7 +552,7 @@ def analyze_document_plagiarism(
         if p.get('extractedText') and normalize_text(p['extractedText']) != normalize_text(submitted_text)
     ]
 
-    web_corpus = [{**r, 'category': 'web'} for r in REFERENCE_CORPUS]
+    web_corpus = [{**r, 'category': 'web'} for r in REFERENCE_CORPUS] + live_web
 
     matches = []
     source_stats = {}
@@ -434,18 +570,31 @@ def analyze_document_plagiarism(
 
     curr_idx = 0
     for idx, sentence in enumerate(sentences):
-        sent_word_len = max(1, len(tokenize(sentence, remove_stopwords=False)))
-        web_score, web_src, web_excerpt = _best_corpus_match(sentence, web_corpus)
-        db_score, db_src, db_excerpt = _best_corpus_match(sentence, db_corpus)
-        lib_score, lib_src, lib_excerpt = _best_corpus_match(sentence, library_corpus)
-        res_match = research_sent_matches.get(idx)
-        res_score = res_match['similarityScore'] if res_match else 0.0
+        start_char = submitted_text.find(sentence, curr_idx)
+        if start_char == -1:
+            start_char = curr_idx
+        end_char = start_char + len(sentence)
+        curr_idx = end_char
 
-        if web_score >= 38.0:
+        sent_word_len = max(1, len(tokenize(sentence, remove_stopwords=False)))
+        in_bibliography = start_char >= body_cutoff
+        if in_bibliography:
+            web_score, web_src, web_excerpt = 0.0, None, ''
+            db_score, db_src, db_excerpt = 0.0, None, ''
+            lib_score, lib_src, lib_excerpt = 0.0, None, ''
+            res_match, res_score = None, 0.0
+        else:
+            web_score, web_src, web_excerpt = _best_corpus_match(sentence, web_corpus)
+            db_score, db_src, db_excerpt = _best_corpus_match(sentence, db_corpus)
+            lib_score, lib_src, lib_excerpt = _best_corpus_match(sentence, library_corpus)
+            res_match = research_sent_matches.get(idx)
+            res_score = res_match['similarityScore'] if res_match else 0.0
+
+        if web_score >= 32.0:
             web_matched_words += sent_word_len
-        if db_score >= 38.0:
+        if db_score >= 32.0:
             db_matched_words += sent_word_len
-        if lib_score >= 36.0:
+        if lib_score >= 32.0:
             lib_matched_words += sent_word_len
 
         # Pick strongest attribution among the plagiarism channels
@@ -456,7 +605,7 @@ def analyze_document_plagiarism(
         best_matched_excerpt = None
         is_research_paper = False
 
-        if best_score >= 36.0:
+        if best_score >= 32.0:
             if res_score >= web_score and res_score >= db_score and res_score >= lib_score and res_match:
                 best_category = 'research_paper'
                 best_source_name = res_match['sourceName']
@@ -509,16 +658,10 @@ def analyze_document_plagiarism(
             match_type = 'VERBATIM'
             matched_sentence_count += 1
             exact_matched_words += sent_word_len
-        elif best_score >= 36.0:
+        elif best_score >= 32.0:
             match_type = 'PARAPHRASE'
             matched_sentence_count += 1
             paraphrased_matched_words += sent_word_len
-
-        start_char = submitted_text.find(sentence, curr_idx)
-        if start_char == -1:
-            start_char = curr_idx
-        end_char = start_char + len(sentence)
-        curr_idx = end_char
 
         match_span = {
             'id': f"span-{idx}",
@@ -539,7 +682,7 @@ def analyze_document_plagiarism(
         }
         matches.append(match_span)
 
-        if best_source_url and best_score >= 36.0:
+        if best_source_url and best_score >= 32.0:
             if best_source_url not in source_stats:
                 source_stats[best_source_url] = {
                     'sourceName': best_source_name,

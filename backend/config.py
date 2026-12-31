@@ -130,7 +130,7 @@ class Config:
     SEMANTIC_SCHOLAR_API_KEY = os.getenv('SEMANTIC_SCHOLAR_API_KEY', '').strip()
     OPENALEX_MAILTO = os.getenv('OPENALEX_MAILTO', '').strip()
     CROSSREF_MAILTO = os.getenv('CROSSREF_MAILTO', '').strip()
-    RESEARCH_API_TIMEOUT = int(os.getenv('RESEARCH_API_TIMEOUT', '8'))
+    RESEARCH_API_TIMEOUT = int(os.getenv('RESEARCH_API_TIMEOUT', '3'))
     RESEARCH_PAPER_CACHE_TTL = int(os.getenv('RESEARCH_PAPER_CACHE_TTL', '900'))
 
     # CORS Settings (Restricted to authorized frontend)

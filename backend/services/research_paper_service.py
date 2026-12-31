@@ -95,12 +95,36 @@ def _cosine(tokens1: list[str], tokens2: list[str]) -> float:
     return (dot / (mag1 * mag2)) if (mag1 > 0 and mag2 > 0) else 0.0
 
 
+_ABBREV_DOT_RE = re.compile(
+    r'\b(?:Dr|Prof|Mr|Mrs|Ms|Sr|Jr|St|Fig|Figs|Eq|Eqs|Vol|No|pp|vs|al|e\.g|i\.e|U\.S|Inc|Ltd|etc)\.',
+    re.IGNORECASE
+)
+_INITIAL_DOT_RE = re.compile(r'\b([A-Z])\.(?=\s+[A-Z][a-z])')
+
+
 def _split_sentences(text: str) -> list[str]:
     cleaned = re.sub(r'(\w)-\s*\n\s*(\w)', r'\1\2', text.strip())
     cleaned = re.sub(r'\s*\n\s*', ' ', cleaned)
-    raw = re.split(r'(?<=[.!?])\s+', cleaned)
-    sentences = [s.strip() for s in raw if s.strip()]
-    return sentences if sentences else ([cleaned] if cleaned else [])
+    if not cleaned:
+        return []
+    # Temporarily mask academic abbreviations and initials before splitting on sentence terminators
+    masked = _ABBREV_DOT_RE.sub(lambda m: m.group(0).replace('.', '<DOT>'), cleaned)
+    masked = _INITIAL_DOT_RE.sub(r'\1<DOT>', masked)
+    raw = re.split(r'(?:(?<=[.!?])|(?<=[.!?]["\'\)\]]))\s+(?=[A-Z0-9"\'\(\[])', masked)
+    sentences = [s.replace('<DOT>', '.').strip() for s in raw if s.strip()]
+    return sentences if sentences else [cleaned]
+
+
+def _strip_bibliography_section(text: str) -> str:
+    """Exclude trailing References / Bibliography / Works Cited section from plagiarism matching."""
+    match = re.search(
+        r'\n\s*(?:references|bibliography|works\s+cited|literature\s+cited)\s*\n',
+        text,
+        re.IGNORECASE
+    )
+    if match and match.start() >= len(text) * 0.45:
+        return text[:match.start()].strip()
+    return text
 
 
 def _split_paragraphs(text: str) -> list[str]:
@@ -605,15 +629,15 @@ def _fetch_open_access_full_text(paper: dict, timeout: int, ttl: int) -> str:
         pdf_url = oa_pdf.replace('http://', 'https://') if oa_pdf.startswith('http://arxiv.org') else oa_pdf
         if 'arxiv.org/abs/' in pdf_url:
             pdf_url = pdf_url.replace('/abs/', '/pdf/') + '.pdf'
-        raw, err = _http_get_bytes(pdf_url, timeout=timeout, max_bytes=2_500_000)
+        raw, err = _http_get_bytes(pdf_url, timeout=timeout, max_bytes=1_200_000)
         if not err and raw and raw[:4] == b'%PDF':
             try:
                 import pypdf
                 reader = pypdf.PdfReader(io.BytesIO(raw))
-                pages = [(p.extract_text() or '') for p in reader.pages[:20]]
+                pages = [(p.extract_text() or '') for p in reader.pages[:10]]
                 joined = re.sub(r'(\w)-\s*\n\s*(\w)', r'\1\2', '\n\n'.join(pages))
                 if len(joined.strip()) > 300:
-                    full_text = joined.strip()[:150000]
+                    full_text = joined.strip()[:100000]
             except Exception:
                 pass
 
@@ -647,8 +671,8 @@ def _compute_tfidf_and_semantic_matrices(
     try:
         char_vec = TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5), sublinear_tf=True, max_features=4000)
         c_mat = char_vec.fit_transform(corpus)
-        if c_mat.shape[0] >= 6 and c_mat.shape[1] >= 12:
-            n_comp = min(24, c_mat.shape[0] - 1, c_mat.shape[1] - 1)
+        if c_mat.shape[0] >= 24 and c_mat.shape[1] >= 12:
+            n_comp = min(16, c_mat.shape[0] - 1, c_mat.shape[1] - 1)
             if n_comp >= 2:
                 svd = TruncatedSVD(n_components=n_comp, random_state=42)
                 lsa_mat = svd.fit_transform(c_mat)
@@ -665,26 +689,43 @@ def _compute_tfidf_and_semantic_matrices(
 
 def _stem_token(w: str) -> str:
     """Lightweight suffix stripper to catch morphological paraphrases."""
-    for suf in ('ization', 'ational', 'fulness', 'ousness', 'iveness', 'ement', 'ment', 'tion', 'sion', 'ance', 'ence', 'able', 'ible', 'ally', 'ing', 'ies', 'ied', 'ed', 'ly', 'es', 's'):
+    for suf in ('ization', 'ational', 'fulness', 'ousness', 'iveness', 'ement', 'ment', 'tion', 'sion', 'ance', 'ence', 'able', 'ible', 'ally', 'ers', 'ing', 'ies', 'ied', 'ed', 'er', 'ly', 'es', 's'):
         if len(w) > len(suf) + 3 and w.endswith(suf):
             return w[:-len(suf)]
     return w
 
 
 def _is_excluded_academic_boilerplate(text: str) -> bool:
-    """Skip properly quoted passages, bibliography entries, and generic structural boilerplate."""
+    """Skip properly quoted/cited passages, bibliography entries, and generic academic boilerplate."""
     s = text.strip()
     if not s:
         return True
-    # Properly quoted passage (>= 70% inside quotes)
-    quoted = re.findall(r'["\u201c]([^"\u201d]{15,})["\u201d]', s)
-    if quoted and sum(len(q) for q in quoted) >= 0.65 * len(s):
+    # Normalize smart quotes for reliable detection
+    s_norm_quotes = s.replace('\u201c', '"').replace('\u201d', '"')
+    quoted = re.findall(r'"([^"]{15,})"', s_norm_quotes)
+    has_citation = bool(re.search(
+        r'(?:\[[0-9,\s-]+\]|(?:[A-Z][A-Za-z\-]+(?:\s+et\s+al\.)?\s+)?\((?:[A-Z][A-Za-z\-]+(?:\s+et\s+al\.)?,?\s*)?(?:19|20)\d{2}[a-z]?(?:,\s*p+\.\s*\d+)?\))',
+        s
+    ))
+    if quoted:
+        quote_len = sum(len(q) for q in quoted)
+        if quote_len >= 0.60 * len(s) or (has_citation and quote_len >= 0.35 * len(s)):
+            return True
+    # Bibliography / reference entry line (IEEE [1] Author..., APA Author, A. (2020)..., or vol/pp)
+    if (
+        re.match(r'^\[\d+\]\s+[A-Z]', s)
+        or re.match(r'^[A-Z][a-zA-Z\-]+,\s+[A-Z]\..*\((?:19|20)\d{2}\)', s)
+        or re.search(r'\bpp\.\s*\d+[-–]\d+|\bvol\.\s*\d+\b', s, re.IGNORECASE)
+    ):
         return True
-    # Bibliography / reference entry line
-    if re.match(r'^\[\d+\]\s+[A-Z]', s) or re.search(r'\bpp\.\s*\d+-\d+|\bvol\.\s*\d+', s, re.IGNORECASE):
-        return True
-    # Generic structural academic framing
-    if re.search(r'^(?:the remainder of this paper is organized|section \d+ concludes|acknowledg(?:e)?ments?|references|bibliography)\b', s, re.IGNORECASE):
+    # Generic structural academic framing & common methodology boilerplate
+    if re.search(
+        r'^(?:the remainder of this paper is organized|section \d+ concludes|acknowledg(?:e)?ments?|'
+        r'references|bibliography|conflict(?:s)? of interest|data availability statement|'
+        r'ethics approval|funding information)\b',
+        s,
+        re.IGNORECASE
+    ):
         return True
     return False
 
@@ -761,7 +802,7 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
             'sentenceMatches': {}
         }
 
-    timeout = int(_get_config('RESEARCH_API_TIMEOUT', '4') or '4')
+    timeout = min(int(_get_config('RESEARCH_API_TIMEOUT', '3') or '3'), 3)
     ttl = int(_get_config('RESEARCH_PAPER_CACHE_TTL', '900') or '900')
     signals = extract_document_signals(submitted_text)
     seen_q: set[str] = set()
@@ -772,8 +813,8 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
             seen_q.add(ql)
             queries.append(q)
     dois = signals['dois']
-    if dois and len(queries) > 2:
-        queries = queries[:2]
+    # Cap queries per provider to keep scans fast (1 when DOI is present, 2 otherwise)
+    queries = queries[:1] if dois else queries[:2]
 
     provider_fns = [
         ('OpenAlex', _query_openalex),
@@ -789,7 +830,8 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
     }
     raw_papers: list[dict] = []
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    executor = ThreadPoolExecutor(max_workers=10)
+    try:
         futures = {}
         for doi in dois:
             futures[executor.submit(_lookup_doi_direct, doi, timeout, ttl)] = ('DOI', 'OpenAlex')
@@ -798,7 +840,7 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
                 futures[executor.submit(fn, q, timeout, ttl)] = ('SEARCH', name)
 
         try:
-            for future in as_completed(futures, timeout=timeout + 1.5):
+            for future in as_completed(futures, timeout=timeout + 0.5):
                 kind, name = futures[future]
                 try:
                     res = future.result()
@@ -828,6 +870,9 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
                     fut.cancel()
                     if status_map[name]['status'] == 'unavailable':
                         status_map[name]['message'] = f'{name} timed out and was skipped.'
+    finally:
+        # Never block on slow/hung external HTTP sockets after timeout expires
+        executor.shutdown(wait=False, cancel_futures=True)
 
     # Deduplicate papers by DOI or normalized title
     deduped: dict[str, dict] = {}
@@ -855,14 +900,20 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
         reverse=True
     )
 
-    # Fetch open-access full text for top 4 candidates that have PMCID or OA PDF URL
-    oa_candidates = [p for p in papers_list[:6] if p.get('pmcid') or p.get('oaPdfUrl')][:4]
+    # Fetch open-access full text only for top 2 strong-overlap candidates with a tight 2s budget
+    oa_candidates = [
+        p for p in papers_list[:4]
+        if (p.get('pmcid') or p.get('oaPdfUrl'))
+        and len(doc_tokens & set(_tokenize(f"{p.get('title', '')} {p.get('abstract', '')}", remove_stopwords=True))) >= 3
+    ][:2]
     full_text_count = 0
     if oa_candidates:
-        with ThreadPoolExecutor(max_workers=4) as ft_exec:
-            ft_futures = {ft_exec.submit(_fetch_open_access_full_text, p, timeout, ttl): p for p in oa_candidates}
+        ft_timeout = min(timeout, 2.0)
+        ft_exec = ThreadPoolExecutor(max_workers=2)
+        try:
+            ft_futures = {ft_exec.submit(_fetch_open_access_full_text, p, ft_timeout, ttl): p for p in oa_candidates}
             try:
-                for fut in as_completed(ft_futures, timeout=timeout + 1.0):
+                for fut in as_completed(ft_futures, timeout=ft_timeout + 0.5):
                     p = ft_futures[fut]
                     try:
                         ft = fut.result()
@@ -878,20 +929,37 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
                 for fut, p in ft_futures.items():
                     if not fut.done():
                         fut.cancel()
+                        # Negative-cache timed-out URLs so repeat scans don't stall again
+                        _cache_set(_FULLTEXT_CACHE, f"ft:{p.get('pmcid') or p.get('oaPdfUrl')}", '')
                         p['comparisonScope'] = 'abstract_only'
+        finally:
+            ft_exec.shutdown(wait=False, cancel_futures=True)
 
-    sentences = _split_sentences(submitted_text)
-    paragraphs = _split_paragraphs(submitted_text)
-    total_words = max(1, len(_tokenize(submitted_text, remove_stopwords=False)))
+    # Exclude trailing bibliography section from matching while preserving sentence indexing compatibility
+    body_text = _strip_bibliography_section(submitted_text)
+    sentences = _split_sentences(body_text)
+    paragraphs = _split_paragraphs(body_text)
+    total_words = max(1, len(_tokenize(body_text, remove_stopwords=False)))
 
     sentence_best_match: dict[int, dict] = {}
     paper_matches_acc: dict[str, dict] = {}
 
-    # Compare against top 12 deduplicated papers
-    for p in papers_list[:12]:
+    # Relevance-first + deterministic tie-breaking across repeated scans
+    papers_list.sort(key=lambda item: (
+        -len(doc_tokens & set(_tokenize(f"{item.get('title', '')} {item.get('abstract', '')}", remove_stopwords=True))),
+        (item.get('doi') or '').lower(),
+        (item.get('title') or '').lower(),
+        (item.get('provider') or '').lower()
+    ))
+
+    # Compare against top 8 most relevant deduplicated papers
+    for p in papers_list[:8]:
         ref_body = p.get('fullText') or f"{p['title']}. {p.get('abstract', '')}"
-        ref_chunks = _split_paragraphs(ref_body) or _split_sentences(ref_body)
-        ref_sents = _split_sentences(ref_body)[:120]
+        ref_tokens_set = set(_tokenize(ref_body, remove_stopwords=True))
+        if len(doc_tokens & ref_tokens_set) < 2:
+            continue
+        ref_chunks = (_split_paragraphs(ref_body) or _split_sentences(ref_body))[:40]
+        ref_sents = _split_sentences(ref_body)[:60]
         if not ref_chunks:
             continue
 
@@ -923,6 +991,8 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
                 })
                 matched_words_for_paper += len(_tokenize(up_para, remove_stopwords=False))
 
+        had_para_match = bool(para_matches)
+
         # 2. Sentence-level attribution for document highlighting
         s_tfidf, s_sem = _compute_tfidf_and_semantic_matrices(sentences, ref_sents)
         for s_idx, up_sent in enumerate(sentences):
@@ -950,7 +1020,7 @@ def detect_research_paper_plagiarism(submitted_text: str) -> dict:
                         'isResearchPaper': True,
                         'doi': p.get('doi')
                     }
-                if not para_matches:
+                if not had_para_match:
                     matched_words_for_paper += len(_tokenize(up_sent, remove_stopwords=False))
                     para_matches.append({
                         'paragraphIndex': s_idx,

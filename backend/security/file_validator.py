@@ -136,11 +136,17 @@ def save_and_validate_upload(file_storage, upload_folder: str, max_size_bytes: i
 
 
 def clean_extracted_academic_text(raw_text: str) -> str:
-    """Normalize PDF/DOCX extracted text: fix hyphenated line breaks and preserve paragraph boundaries."""
+    """Normalize PDF/DOCX/DOC extracted text: fix ligatures, hyphenated breaks, and paragraph boundaries."""
     import re
     if not raw_text:
         return ""
     text = raw_text.replace('\r\n', '\n').replace('\r', '\n')
+    # Normalize common PDF ligatures and typographic quotes so matching & quote exclusion work reliably
+    for src, dst in (
+        ('\ufb01', 'fi'), ('\ufb02', 'fl'), ('\ufb00', 'ff'), ('\ufb03', 'ffi'), ('\ufb04', 'ffl'),
+        ('\u2018', "'"), ('\u2019', "'"), ('\u201c', '"'), ('\u201d', '"'), ('\u00a0', ' ')
+    ):
+        text = text.replace(src, dst)
     # Rejoin words split across lines with hyphens (e.g. "algo-\nrithm" -> "algorithm")
     text = re.sub(r'(\w)-\s*\n\s*(\w)', r'\1\2', text)
     # Collapse single line breaks inside paragraphs into spaces, keep double newlines as paragraph breaks
@@ -148,6 +154,80 @@ def clean_extracted_academic_text(raw_text: str) -> str:
     text = re.sub(r'(?<!\n)\n(?!\n)', ' ', text)
     text = re.sub(r'[ \t]{2,}', ' ', text)
     return text.strip()
+
+
+def _strip_repeated_pdf_headers_footers(pages: list[str]) -> list[str]:
+    """Remove standalone page numbers and running headers/footers repeated across 3+ pages."""
+    import re
+    from collections import Counter
+
+    if len(pages) < 3:
+        return pages
+
+    top_lines = Counter()
+    bot_lines = Counter()
+    split_pages = []
+    for p in pages:
+        lines = [ln.strip() for ln in p.splitlines() if ln.strip()]
+        split_pages.append(lines)
+        if lines:
+            top_lines[lines[0]] += 1
+            bot_lines[lines[-1]] += 1
+
+    repeated_top = {ln for ln, cnt in top_lines.items() if cnt >= 3 and len(ln) <= 120}
+    repeated_bot = {ln for ln, cnt in bot_lines.items() if cnt >= 3 and len(ln) <= 120}
+    page_num_re = re.compile(r'^(?:page\s+\d+(?:\s+of\s+\d+)?|-\s*\d+\s*-|\d{1,4})$', re.IGNORECASE)
+
+    cleaned_pages = []
+    for lines in split_pages:
+        if lines and (lines[0] in repeated_top or page_num_re.match(lines[0])):
+            lines = lines[1:]
+        if lines and (lines[-1] in repeated_bot or page_num_re.match(lines[-1])):
+            lines = lines[:-1]
+        cleaned_pages.append("\n".join(lines))
+    return cleaned_pages
+
+
+def _extract_legacy_doc_text(raw_bytes: bytes) -> str:
+    """Extract readable text from legacy .doc (OLE2 binary, RTF, or plain-text fallback)."""
+    import re
+
+    # 1. RTF saved with .doc extension
+    if raw_bytes.lstrip().startswith(b'{\\rtf'):
+        rtf_str = raw_bytes.decode('latin-1', errors='ignore')
+        rtf_str = re.sub(r'\\par\b', '\n\n', rtf_str)
+        rtf_str = re.sub(r"\\'[0-9a-fA-F]{2}", ' ', rtf_str)
+        rtf_str = re.sub(r'\\[a-zA-Z]+-?\d* ?', '', rtf_str)
+        rtf_str = rtf_str.replace('{', '').replace('}', '')
+        return rtf_str
+
+    # 2. OLE2 Compound File (.doc binary)
+    if raw_bytes.startswith(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'):
+        # Extract UTF-16LE and printable ASCII runs, filtering OLE stream metadata names
+        ole_noise = re.compile(
+            r'^(?:Root Entry|WordDocument|SummaryInformation|DocumentSummaryInformation|'
+            r'1Table|0Table|Data|CompObj|ObjectPool|Microsoft Word|Normal\.dotm?|Times New Roman|Calibri|Arial)$',
+            re.IGNORECASE
+        )
+        chunks = []
+        # UTF-16LE readable text runs (Word stores modern .doc body text in UTF-16LE)
+        for m in re.finditer(rb'(?:[\x20-\x7e]\x00|\r\x00|\n\x00){12,}', raw_bytes):
+            decoded = m.group(0).decode('utf-16le', errors='ignore').strip()
+            if len(decoded) >= 12 and not ole_noise.match(decoded) and sum(c.isalpha() for c in decoded) >= 6:
+                chunks.append(decoded)
+        # Fallback to ASCII runs if UTF-16LE yielded little
+        if sum(len(c) for c in chunks) < 60:
+            for m in re.finditer(rb'[\x20-\x7e\r\n]{16,}', raw_bytes):
+                decoded = m.group(0).decode('latin-1', errors='ignore').strip()
+                if len(decoded) >= 16 and not ole_noise.match(decoded) and sum(c.isalpha() for c in decoded) >= 8:
+                    chunks.append(decoded)
+        return "\n\n".join(chunks)
+
+    # 3. Plain-text saved with .doc extension
+    try:
+        return raw_bytes.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw_bytes.decode('latin-1', errors='replace')
 
 
 def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
@@ -172,6 +252,7 @@ def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
                 extracted_pages.append(page_text)
                 if sum(len(p) for p in extracted_pages) > max_chars:
                     break
+            extracted_pages = _strip_repeated_pdf_headers_footers(extracted_pages)
             text = "\n\n".join(extracted_pages)
         except Exception as e:
             raise FileValidationError(f"Could not parse PDF text safely: {str(e)}")
@@ -181,16 +262,27 @@ def safe_extract_text(file_path: str, ext: str, max_chars: int = 500000) -> str:
             import docx
             doc = docx.Document(file_path)
             paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            seen_cells = set()
             for table in doc.tables:
                 for row in table.rows:
                     for cell in row.cells:
-                        if cell.text.strip():
-                            paragraphs.append(cell.text)
+                        cell_txt = cell.text.strip()
+                        if cell_txt and cell_txt not in seen_cells:
+                            seen_cells.add(cell_txt)
+                            paragraphs.append(cell_txt)
             text = "\n\n".join(paragraphs)
         except Exception as e:
             raise FileValidationError(f"Could not parse Word document: {str(e)}")
 
-    elif ext in ('.txt', '.doc'):
+    elif ext == '.doc':
+        try:
+            with open(file_path, 'rb') as f:
+                raw_bytes = f.read(max_chars * 2)
+            text = _extract_legacy_doc_text(raw_bytes)
+        except Exception as e:
+            raise FileValidationError(f"Could not parse legacy .doc document: {str(e)}")
+
+    elif ext == '.txt':
         try:
             with open(file_path, 'rb') as f:
                 raw_bytes = f.read(max_chars)

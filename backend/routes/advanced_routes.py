@@ -607,14 +607,32 @@ def generate_certificate():
 
 
 @advanced_bp.route('/certificates/verify/<string:code>', methods=['GET'])
-@jwt_required_custom
 def verify_certificate(code: str):
+    """Public QR-code certificate authenticity check (redacts owner email for unauthenticated callers)."""
     cert = IntegrityCertificate.query.filter_by(certificate_code=code.strip().upper()).first()
     if not cert:
-        return jsonify({'success': False, 'verified': False, 'error': 'Certificate code not found.'}), 404
+        return jsonify({'success': False, 'verified': False, 'error': 'Certificate code not found. This certificate may be invalid or fake.'}), 404
+
+    payload = cert.to_dict()
+    from backend.security.rbac import get_token_from_request
+    from backend.security.auth import decode_jwt_token
+    is_privileged = False
+    token = get_token_from_request()
+    if token:
+        try:
+            tok = decode_jwt_token(token)
+            if tok.get('type') == 'access':
+                viewer = db.session.get(User, int(tok.get('sub')))
+                if viewer and (viewer.id == cert.user_id or is_teacher_role(viewer)):
+                    is_privileged = True
+        except Exception:
+            pass
+
+    if not is_privileged:
+        payload['ownerEmail'] = ''
 
     return jsonify({
         'success': True,
         'verified': True,
-        'certificate': cert.to_dict()
+        'certificate': payload
     }), 200

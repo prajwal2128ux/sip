@@ -33,7 +33,13 @@ import { TeacherReviewPage } from './pages/app/TeacherReviewPage';
 import { PageRoute } from './types';
 
 const MainApp: React.FC = () => {
-  const [currentPage, setCurrentPage] = useState<PageRoute>('home');
+  const [currentPage, setCurrentPage] = useState<PageRoute>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('verify')) return 'verify-certificate';
+    }
+    return 'home';
+  });
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<number | undefined>(undefined);
   const { isAuthenticated } = useAuth();
 
@@ -53,6 +59,11 @@ const MainApp: React.FC = () => {
     if (currentPage === 'login') return <LoginPage onNavigate={handleNavigate} />;
     if (currentPage === 'register') return <RegisterPage onNavigate={handleNavigate} />;
     if (currentPage === 'forgot-password') return <ForgotPasswordPage onNavigate={handleNavigate} />;
+    const hasVerifyParam =
+      typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('verify'));
+    if (currentPage === 'verify-certificate' && (!isAuthenticated || hasVerifyParam)) {
+      return <CertificateVerifyPage publicView onBackHome={() => handleNavigate('home')} />;
+    }
 
     return (
       <AppLayout currentPage={currentPage} onNavigate={handleNavigate}>
